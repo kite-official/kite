@@ -23,5 +23,6 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Detach,
     ]
 );

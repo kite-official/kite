@@ -2387,7 +2387,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "pinyin",
@@ -2397,15 +2397,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "kite-ext-focus"
+name = "kite-ext-color"
 version = "0.1.0"
 dependencies = [
  "kite-sdk",
 ]
 
 [[package]]
+name = "kite-ext-focus"
+version = "0.2.0"
+dependencies = [
+ "kite-sdk",
+]
+
+[[package]]
 name = "kite-ext-monitor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kite-sdk",
  "sysinfo 0.40.5",
@@ -2413,20 +2420,24 @@ dependencies = [
 
 [[package]]
 name = "kite-launcher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "gpui",
  "gpui_platform",
+ "image",
  "kite-core",
  "kite-sdk",
  "libloading 0.9.1",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "kite-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
 ]

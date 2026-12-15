@@ -88,6 +88,8 @@ pub fn execute(action: &Action) -> Result<(), String> {
         Action::Spawn { program, args } => spawn_detached(program, args),
         Action::CopyText(_) => Err("copy actions are handled by the launcher".into()),
         Action::OpenExtension { .. } => Err("extension actions are handled by the launcher".into()),
-        Action::Hide | Action::Quit => Err("launcher actions are handled by the launcher".into()),
+        Action::Hide | Action::Quit | Action::OpenSettings => {
+            Err("launcher actions are handled by the launcher".into())
+        }
     }
 }

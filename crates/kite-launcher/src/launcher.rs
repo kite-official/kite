@@ -2,9 +2,14 @@
 //! keyboard / mouse interactions.
 
 use crate::actions;
+use crate::detached::{DetachedExtension, DetachedMeta};
+use crate::hitkit;
+use crate::icons::AppIcons;
 use crate::input_element::InputElement;
 use crate::plugins::{self, LoadedExtension};
+use crate::settings::{self, AppSettings};
 use crate::theme;
+use crate::tray::{TrayCommand, TrayIcon};
 use kite_core::indexer;
 use kite_core::search::{Action, Category, SearchItem};
 use kite_core::settings_data;
@@ -12,7 +17,7 @@ use kite_core::usage::UsageStore;
 use kite_core::{rank, uwp};
 use kite_sdk::gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, Subscription, Task, UTF16Selection, Window, ClipboardItem, div, point,
+    FontWeight, Image, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
     prelude::*, px, rgb, size, svg,
 };
 use kite_sdk::HostView;
@@ -20,16 +25,26 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-// Window geometry (logical pixels). The card is inset by SHADOW_PAD on every
-// side so the drop shadow has room to breathe and the window itself stays
-// transparent outside the rounded card.
+// Window geometry (logical pixels). The card fills the whole window: the
+// window itself is transparent only outside the rounded corners, so there is
+// no opaque padding ring around it.
 pub const WIN_W: f32 = 780.;
 pub const WIN_H_COMPACT: f32 = 514.;
 pub const WIN_H_EXT: f32 = 684.;
-const SHADOW_PAD: f32 = 24.;
 const MAX_RESULTS: usize = 80;
+
+// ---------------------------------------------------------------------------
+// Settings toggles
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToggleKind {
+    Autostart,
+    CloseToTray,
+}
 
 // ---------------------------------------------------------------------------
 // Filters
@@ -131,10 +146,20 @@ pub struct Launcher {
     size_dirty: bool,
     refocus_requested: bool,
     bootstrapped: bool,
+    start_hidden: bool,
     notice: Option<String>,
+
+    // --- Icons, settings & tray ---
+    app_icons: AppIcons,
+    settings: AppSettings,
+    settings_open: bool,
+    settings_scroll: ScrollHandle,
+    tray_error: Option<String>,
+    _tray: Option<TrayIcon>,
     _window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
     _activation_sub: Option<Subscription>,
     _hotkey_task: Task<()>,
+    _tray_task: Task<()>,
     _uwp_task: Option<Task<()>>,
 }
 
@@ -144,6 +169,10 @@ impl Launcher {
         window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
         hotkey_rx: async_channel::Receiver<()>,
         hotkey_error: Option<String>,
+        tray_rx: async_channel::Receiver<TrayCommand>,
+        tray_icon: Option<TrayIcon>,
+        tray_error: Option<String>,
+        start_hidden: bool,
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
@@ -180,6 +209,26 @@ impl Launcher {
                     .and_then(|handle| handle.downcast::<Launcher>());
                 if let Some(handle) = handle {
                     let _ = handle.update(cx, |launcher, window, cx| launcher.on_hotkey(window, cx));
+                }
+            }
+        });
+
+        // 4b. Tray menu / click commands.
+        let slot_for_tray = window_slot.clone();
+        let tray_task = cx.spawn(async move |cx| {
+            while let Ok(command) = tray_rx.recv().await {
+                if matches!(command, TrayCommand::Quit) {
+                    cx.update(|cx| cx.quit());
+                    break;
+                }
+                let handle = slot_for_tray
+                    .borrow()
+                    .clone()
+                    .and_then(|handle| handle.downcast::<Launcher>());
+                if let Some(handle) = handle {
+                    let _ = handle.update(cx, |launcher, window, cx| {
+                        launcher.on_tray_command(command, window, cx);
+                    });
                 }
             }
         });
@@ -240,14 +289,22 @@ impl Launcher {
             suppressed_trigger: None,
             hotkey_error,
             extension_errors,
-            hidden: false,
+            hidden: start_hidden,
             size_dirty: false,
             refocus_requested: false,
             bootstrapped: false,
+            start_hidden,
             notice: None,
+            app_icons: AppIcons::new(),
+            settings: AppSettings::load(),
+            settings_open: false,
+            settings_scroll: ScrollHandle::new(),
+            tray_error,
+            _tray: tray_icon,
             _window_slot: window_slot,
             _activation_sub: None,
             _hotkey_task: hotkey_task,
+            _tray_task: tray_task,
             _uwp_task: uwp_task,
         };
         launcher.recompute();
@@ -381,6 +438,7 @@ impl Launcher {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     fn match_trigger(&self, query_lower: &str) -> Option<(usize, usize, String)> {
         for (ext_index, extension) in self.extensions.iter().enumerate() {
             for (command_index, command) in extension.commands.iter().enumerate() {
@@ -610,7 +668,7 @@ impl Launcher {
         window.notify_text_input_changed(&self.focus_handle);
     }
 
-    fn refresh_after_edit(&mut self, allow_auto_open: bool, cx: &mut Context<Self>) {
+    fn refresh_after_edit(&mut self, cx: &mut Context<Self>) {
         let trimmed = self.content.trim().to_lowercase();
 
         // Close the active extension when the query stops starting with its trigger.
@@ -627,22 +685,9 @@ impl Launcher {
 
         self.notice = None;
 
-        // Auto-open when the query exactly equals a command keyword or alias.
-        if self.active_extension.is_none()
-            && allow_auto_open
-            && self.marked_range.is_none()
-            && !trimmed.is_empty()
-            && self.suppressed_trigger.as_deref() != Some(trimmed.as_str())
-        {
-            if let Some((ext_index, command_index, trigger)) = self.match_trigger(&trimmed) {
-                if trigger == trimmed {
-                    self.open_extension(ext_index, command_index, trigger, "", cx);
-                    return;
-                }
-            }
-        }
-
-        if self.suppressed_trigger.as_deref() != Some(trimmed.as_str()) {
+        // Typing an extension keyword only filters the results; the custom
+        // extension view is opened on Enter (or click), never automatically.
+        if self.active_extension.is_none() && self.suppressed_trigger.as_deref() != Some(trimmed.as_str()) {
             self.suppressed_trigger = None;
         }
         self.cursor = 0;
@@ -685,6 +730,7 @@ impl Launcher {
         self.filter = Filter::All;
         self.suppressed_trigger = None;
         self.notice = None;
+        self.settings_open = false;
         self.cursor = 0;
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -698,7 +744,7 @@ impl Launcher {
         self.size_dirty = true;
         self.recompute();
         cx.notify();
-        window.minimize_window();
+        hitkit::hide_window(window);
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -707,6 +753,7 @@ impl Launcher {
         self.size_dirty = true;
         self.recompute();
         self.refocus_requested = true;
+        hitkit::show_window(window);
         window.activate_window();
         cx.notify();
     }
@@ -717,6 +764,153 @@ impl Launcher {
         } else {
             self.hide(window, cx);
         }
+    }
+
+    fn on_tray_command(&mut self, command: TrayCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            TrayCommand::Show => self.show(window, cx),
+            TrayCommand::Settings => {
+                self.show(window, cx);
+                self.open_settings(cx);
+            }
+            TrayCommand::Quit => cx.quit(),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Settings page
+    // -----------------------------------------------------------------------
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
+        self.close_extension_state(false);
+        self.content = "".into();
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.is_selecting = false;
+        self.notice = None;
+        self.settings_open = true;
+        self.size_dirty = true;
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            return;
+        }
+        self.settings_open = false;
+        self.notice = None;
+        self.size_dirty = true;
+        self.refocus_requested = true;
+        self.cursor = 0;
+        self.recompute();
+        cx.notify();
+    }
+
+    fn toggle_setting(&mut self, kind: ToggleKind, cx: &mut Context<Self>) {
+        match kind {
+            ToggleKind::Autostart => {
+                let next = !self.settings.autostart;
+                match settings::set_autostart(next) {
+                    Ok(()) => {
+                        self.settings.autostart = next;
+                        self.settings.save();
+                        self.notice = Some(if next {
+                            "已开启开机自动启动".to_string()
+                        } else {
+                            "已关闭开机自动启动".to_string()
+                        });
+                    }
+                    Err(error) => {
+                        self.notice = Some(error);
+                    }
+                }
+            }
+            ToggleKind::CloseToTray => {
+                self.settings.close_to_tray = !self.settings.close_to_tray;
+                self.settings.save();
+                self.notice = Some(if self.settings.close_to_tray {
+                    "关闭按钮将隐藏到托盘".to_string()
+                } else {
+                    "关闭按钮将退出 Kite".to_string()
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Detached extension window (Ctrl + D)
+    // -----------------------------------------------------------------------
+
+    fn detached_bounds(&self, cx: &mut Context<Self>) -> Bounds<kite_sdk::gpui::Pixels> {
+        let target_w = 920.0_f32;
+        let target_h = 680.0_f32;
+        if let Some(display) = cx.primary_display() {
+            let visible = display.visible_bounds();
+            let w = target_w.min((visible.size.width.as_f32() - 48.0).max(480.0));
+            let h = target_h.min((visible.size.height.as_f32() - 64.0).max(360.0));
+            let x = visible.origin.x + (visible.size.width - px(w)) / 2.0;
+            let y = visible.origin.y + px(((visible.size.height.as_f32() - h) / 2.0).max(24.0));
+            return Bounds::new(point(x, y), size(px(w), px(h)));
+        }
+        Bounds::new(point(px(320.0), px(120.0)), size(px(target_w), px(target_h)))
+    }
+
+    fn on_detach(&mut self, _: &actions::Detach, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
+        let Some(active) = self.active_extension.take() else {
+            return;
+        };
+        let view = active.view.clone();
+        let meta = DetachedMeta {
+            name: active.name.clone(),
+            icon: active.icon.clone(),
+            accent: active.accent,
+            keyword: active.keyword.clone(),
+        };
+        let bounds = self.detached_bounds(cx);
+        let title = meta.name.clone();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            kind: WindowKind::PopUp,
+            focus: true,
+            show: true,
+            is_resizable: true,
+            is_minimizable: true,
+            is_movable: true,
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_min_size: Some(size(px(460.), px(340.))),
+            ..Default::default()
+        };
+        let slot: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
+        let slot_for_window = slot.clone();
+        let view_for_new = view.clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            *slot_for_window.borrow_mut() = Some(window.window_handle());
+            let slot_for_view = slot_for_window.clone();
+            let meta_for_view = meta.clone();
+            cx.new(move |cx| DetachedExtension::new(cx, view_for_new, meta_for_view, slot_for_view))
+        });
+        cx.spawn(async move |_this, _cx| {
+            if let Err(error) = opening.await {
+                eprintln!("[kite] 无法创建扩展独立窗口: {error}");
+            }
+        })
+        .detach();
+        drop(view);
+        self.close_extension_state(false);
+        self.hide(window, cx);
     }
 
     // -----------------------------------------------------------------------
@@ -773,6 +967,9 @@ impl Launcher {
                 };
                 self.open_extension(ext_index, command_index, trigger, &args, cx);
             }
+            Action::OpenSettings => {
+                self.open_settings(cx);
+            }
             Action::Hide => self.hide(window, cx),
             Action::Quit => {
                 cx.quit();
@@ -795,6 +992,9 @@ impl Launcher {
     // -----------------------------------------------------------------------
 
     fn on_up(&mut self, _: &actions::Up, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.active_extension.is_some() || self.results.is_empty() {
             return;
         }
@@ -808,6 +1008,9 @@ impl Launcher {
     }
 
     fn on_down(&mut self, _: &actions::Down, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.active_extension.is_some() || self.results.is_empty() {
             return;
         }
@@ -817,13 +1020,17 @@ impl Launcher {
     }
 
     fn on_activate(&mut self, _: &actions::Activate, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_extension.is_some() {
+        if self.settings_open || self.active_extension.is_some() {
             return;
         }
         self.activate_index(self.cursor, window, cx);
     }
 
     fn on_dismiss(&mut self, _: &actions::Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(cx);
+            return;
+        }
         if self.close_extension_by_user(cx) {
             return;
         }
@@ -831,7 +1038,7 @@ impl Launcher {
     }
 
     fn on_filter_next(&mut self, _: &actions::FilterNext, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_extension.is_some() {
+        if self.settings_open || self.active_extension.is_some() {
             return;
         }
         let next = self.filter.next();
@@ -839,7 +1046,7 @@ impl Launcher {
     }
 
     fn on_filter_prev(&mut self, _: &actions::FilterPrev, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_extension.is_some() {
+        if self.settings_open || self.active_extension.is_some() {
             return;
         }
         let prev = self.filter.prev();
@@ -847,6 +1054,9 @@ impl Launcher {
     }
 
     fn on_backspace(&mut self, _: &actions::Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.selected_range.is_empty() {
             let previous = self.previous_boundary(self.cursor_offset());
             if previous == self.cursor_offset() {
@@ -859,6 +1069,9 @@ impl Launcher {
     }
 
     fn on_delete(&mut self, _: &actions::Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.selected_range.is_empty() {
             let next = self.next_boundary(self.cursor_offset());
             if next == self.cursor_offset() {
@@ -871,6 +1084,9 @@ impl Launcher {
     }
 
     fn on_left(&mut self, _: &actions::Left, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.selected_range.is_empty() {
             let offset = self.previous_boundary(self.cursor_offset());
             self.move_to(offset, window, cx);
@@ -881,6 +1097,9 @@ impl Launcher {
     }
 
     fn on_right(&mut self, _: &actions::Right, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if self.selected_range.is_empty() {
             let offset = self.next_boundary(self.cursor_offset());
             self.move_to(offset, window, cx);
@@ -891,16 +1110,25 @@ impl Launcher {
     }
 
     fn on_select_left(&mut self, _: &actions::SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         let offset = self.previous_boundary(self.cursor_offset());
         self.select_to(offset, window, cx);
     }
 
     fn on_select_right(&mut self, _: &actions::SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         let offset = self.next_boundary(self.cursor_offset());
         self.select_to(offset, window, cx);
     }
 
     fn on_select_all(&mut self, _: &actions::SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -908,15 +1136,24 @@ impl Launcher {
     }
 
     fn on_home(&mut self, _: &actions::Home, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         self.move_to(0, window, cx);
     }
 
     fn on_end(&mut self, _: &actions::End, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         let end = self.content.len();
         self.move_to(end, window, cx);
     }
 
     fn on_paste(&mut self, _: &actions::Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let single_line = text.replace(['\n', '\r'], " ");
             self.replace_text_in_range(None, &single_line, window, cx);
@@ -924,6 +1161,9 @@ impl Launcher {
     }
 
     fn on_copy(&mut self, _: &actions::Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -932,6 +1172,9 @@ impl Launcher {
     }
 
     fn on_cut(&mut self, _: &actions::Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -945,10 +1188,15 @@ impl Launcher {
     // -----------------------------------------------------------------------
 
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let tagline = match &self.active_extension {
-            Some(active) => format!("扩展 · {}", active.name),
-            None => "随手一唤，即刻抵达".to_string(),
+        let tagline = if self.settings_open {
+            "设置".to_string()
+        } else {
+            match &self.active_extension {
+                Some(active) => format!("扩展 · {}", active.name),
+                None => "随手一唤，即刻抵达".to_string(),
+            }
         };
+        let settings_open = self.settings_open;
         let hotkey_warning = self.hotkey_error.clone().map(|error| {
             div()
                 .h(px(22.))
@@ -977,9 +1225,16 @@ impl Launcher {
             .justify_between()
             .child(
                 div()
+                    .id("brand-drag")
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
+                            hitkit::start_drag(window);
+                        }),
+                    )
                     .child(
                         div()
                             .size(px(22.))
@@ -1008,10 +1263,53 @@ impl Launcher {
             )
             .child(
                 div()
+                    .id("title-drag")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(16.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
+                            hitkit::start_drag(window);
+                        }),
+                    ),
+            )
+            .child(
+                div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .children(hotkey_warning)
+                    .child(
+                        div()
+                            .id("win-settings")
+                            .size(px(26.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(settings_open, |el| {
+                                el.bg(theme::tint(theme::ACCENT, 0x26))
+                                    .border_1()
+                                    .border_color(theme::tint(theme::ACCENT, 0x48))
+                            })
+                            .when(!settings_open, |el| el.hover(|style| style.bg(theme::white(0x12))))
+                            .active(|style| style.opacity(0.7))
+                            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                if this.settings_open {
+                                    this.close_settings(cx);
+                                } else {
+                                    this.open_settings(cx);
+                                }
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .size(px(14.))
+                                    .text_color(if settings_open { theme::accent() } else { theme::text_muted() }),
+                            ),
+                    )
                     .child(
                         div()
                             .id("win-minimize")
@@ -1039,12 +1337,410 @@ impl Launcher {
                             .cursor_pointer()
                             .hover(|style| style.bg(theme::tint(theme::DANGER, 0x30)))
                             .active(|style| style.opacity(0.7))
-                            .on_click(cx.listener(|_this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                                cx.quit();
+                            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
+                                if this.settings.close_to_tray {
+                                    this.hide(window, cx);
+                                } else {
+                                    cx.quit();
+                                }
                             }))
                             .child(svg().path("icons/close.svg").size(px(12.)).text_color(theme::text_muted())),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn setting_toggle_row(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        accent: u32,
+        title: &'static str,
+        subtitle: &'static str,
+        value: bool,
+        kind: ToggleKind,
+        cx: &mut Context<Self>,
+    ) -> kite_sdk::gpui::AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .h(px(58.))
+            .flex_none()
+            .rounded(px(12.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .cursor_pointer()
+            .bg(theme::white(0x05))
+            .border_1()
+            .border_color(theme::white(0x0C))
+            .hover(|style| style.bg(theme::white(0x09)))
+            .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                this.toggle_setting(kind, cx);
+            }))
+            .child(icon_tile(icon, accent, 34., 10., 14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_muted())
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(38.))
+                    .h(px(22.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if value { rgb(accent) } else { theme::white(0x16) })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .left(px(if value { 19. } else { 3. }))
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(theme::white(0xF2)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let autostart = self.settings.autostart;
+        let close_to_tray = self.settings.close_to_tray;
+        let hotkey_error = self.hotkey_error.clone();
+        let tray_error = self.tray_error.clone();
+        let version = env!("CARGO_PKG_VERSION");
+        let extension_count = self.extensions.len();
+
+        let autostart_row = self.setting_toggle_row(
+            "setting-autostart",
+            "icons/power.svg",
+            theme::WARN,
+            "开机自动启动",
+            "登录 Windows 后自动在托盘运行 Kite，不弹出窗口",
+            autostart,
+            ToggleKind::Autostart,
+            cx,
+        );
+        let tray_row = self.setting_toggle_row(
+            "setting-tray",
+            "icons/minimize.svg",
+            theme::ACCENT,
+            "关闭时最小化到托盘",
+            "点击关闭按钮仅隐藏窗口，托盘图标与 Alt + Space 热键继续工作",
+            close_to_tray,
+            ToggleKind::CloseToTray,
+            cx,
+        );
+
+        let hotkey_status = match &hotkey_error {
+            Some(error) => div()
+                .text_size(px(11.))
+                .text_color(rgb(theme::WARN))
+                .child(format!("注册失败：{error}"))
+                .into_any_element(),
+            None => div()
+                .text_size(px(11.))
+                .text_color(rgb(theme::SUCCESS))
+                .child("已注册")
+                .into_any_element(),
+        };
+        let hotkey_row = div()
+            .w_full()
+            .h(px(54.))
+            .flex_none()
+            .rounded(px(12.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .bg(theme::white(0x05))
+            .border_1()
+            .border_color(theme::white(0x0C))
+            .child(icon_tile("icons/keyboard.svg", theme::ACCENT_CYAN, 34., 10., 14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child("全局呼出热键"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_muted())
+                            .child("在任意应用中呼出或隐藏 Kite"),
+                    ),
+            )
+            .child(div().flex().items_center().gap(px(4.)).child(kbd("Alt")).child(kbd("Space")))
+            .child(hotkey_status);
+
+        let tray_warning = tray_error.map(|error| {
+            div()
+                .w_full()
+                .flex_none()
+                .rounded(px(12.))
+                .px(px(12.))
+                .py(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .bg(theme::tint(theme::WARN, 0x14))
+                .border_1()
+                .border_color(theme::tint(theme::WARN, 0x40))
+                .text_size(px(11.5))
+                .text_color(rgb(theme::WARN))
+                .child(format!("托盘图标不可用：{error}"))
+                .into_any_element()
+        });
+
+        let mut extension_rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        for extension in &self.extensions {
+            let descriptor = extension.descriptor;
+            let name = descriptor.name().to_string();
+            let version_text = descriptor.version().to_string();
+            let author = descriptor.author().to_string();
+            let description = descriptor.description().to_string();
+            let icon = extension
+                .commands
+                .first()
+                .map(|command| command.icon.clone())
+                .filter(|icon| !icon.is_empty())
+                .unwrap_or_else(|| descriptor.icon().to_string());
+            let accent = extension
+                .commands
+                .first()
+                .map(|command| command.accent)
+                .filter(|accent| *accent != 0)
+                .unwrap_or(descriptor.accent);
+            let mut keyword_chips: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+            for command in &extension.commands {
+                keyword_chips.push(kbd(command.keyword.clone()).into_any_element());
+            }
+            extension_rows.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(12.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .bg(theme::white(0x05))
+                    .border_1()
+                    .border_color(theme::white(0x0C))
+                    .child(icon_tile(&icon, accent, 34., 10., 14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::text())
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(theme::text_dim())
+                                            .child(format!("v{version_text} · {author}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme::text_muted())
+                                    .child(description),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .flex_wrap()
+                                    .children(keyword_chips),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for error in &self.extension_errors {
+            extension_rows.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(12.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .bg(theme::tint(theme::WARN, 0x14))
+                    .border_1()
+                    .border_color(theme::tint(theme::WARN, 0x40))
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::WARN))
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        if extension_count == 0 && extension_rows.is_empty() {
+            extension_rows.push(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme::text_dim())
+                    .child("未发现扩展。将扩展 DLL 放入程序目录的 extensions 文件夹即可加载。")
+                    .into_any_element(),
+            );
+        }
+
+        let about_row = div()
+            .w_full()
+            .flex_none()
+            .rounded(px(12.))
+            .p(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .bg(theme::white(0x05))
+            .border_1()
+            .border_color(theme::white(0x0C))
+            .child(
+                div()
+                    .size(px(34.))
+                    .flex_none()
+                    .rounded(px(10.))
+                    .bg(theme::accent_gradient())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(svg().path("icons/kite.svg").size(px(18.)).text_color(theme::white(0xF5))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .child("Kite"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme::text_dim())
+                                    .child(format!("v{version}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_muted())
+                            .child("Rust · GPUI · 原生渲染，无 WebView · 设置保存于 %APPDATA%\\Kite\\settings.json"),
+                    ),
+            );
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .px(px(20.))
+            .pb(px(12.))
+            .child(section_title("常规"))
+            .child(autostart_row)
+            .child(tray_row)
+            .child(hotkey_row)
+            .children(tray_warning)
+            .child(section_title(format!("扩展（{extension_count}）").as_str()))
+            .children(extension_rows)
+            .child(section_title("关于"))
+            .child(about_row);
+
+        div()
+            .id("settings-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_settings_footer(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let right = if let Some(notice) = &self.notice {
+            let is_error = notice.contains("失败") || notice.contains("无法") || notice.contains("错误");
+            let color = if is_error { rgb(theme::WARN) } else { rgb(theme::SUCCESS) };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(5.)).rounded_full().bg(color))
+                .child(div().text_size(px(11.5)).text_color(color).child(notice.clone()))
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(10.5))
+                .text_color(theme::white(0x26))
+                .child("更改会自动保存")
+                .into_any_element()
+        };
+        div()
+            .h(px(36.))
+            .w_full()
+            .flex_none()
+            .px(px(18.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(hint("Esc", "返回搜索"))
+            .child(right)
             .into_any_element()
     }
 
@@ -1251,7 +1947,7 @@ impl Launcher {
             } else {
                 (
                     format!("没有找到「{}」", query),
-                    "试试应用名、拼音首字母，或输入 mon / timer 体验扩展",
+                    "试试应用名、拼音首字母，或输入 mon / timer 后按回车打开扩展",
                 )
             };
             return div()
@@ -1286,6 +1982,10 @@ impl Launcher {
                 .into_any_element();
         }
 
+        let app_icon_images: Vec<Option<Arc<Image>>> = {
+            let cache = &mut self.app_icons;
+            self.results.iter().map(|item| cache.get(item)).collect()
+        };
         let mut rows: Vec<kite_sdk::gpui::AnyElement> = Vec::with_capacity(self.results.len());
         for (index, item) in self.results.iter().enumerate() {
             let selected = index == self.cursor;
@@ -1359,7 +2059,14 @@ impl Launcher {
                         this.activate_index(index, window, cx);
                     }
                 }))
-                .child(icon_tile(&icon, accent, 36., 10., 15.))
+                .child(match app_icon_images.get(index).and_then(|image| image.clone()) {
+                    Some(image) => img(image)
+                        .size(px(36.))
+                        .flex_none()
+                        .rounded(px(10.))
+                        .into_any_element(),
+                    None => icon_tile(&icon, accent, 36., 10., 15.),
+                })
                 .child(
                     div()
                         .flex_1()
@@ -1423,6 +2130,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .child(hint("Esc", "返回搜索"))
+                .child(hint("Ctrl+D", "分离为独立窗口"))
                 .child(hint("Backspace", "删除关键字"))
         } else {
             div()
@@ -1480,12 +2188,20 @@ impl Launcher {
     fn render_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         if self.size_dirty {
             self.size_dirty = false;
-            let target_height = if self.active_extension.is_some() {
+            let target_height = if self.active_extension.is_some() || self.settings_open {
                 WIN_H_EXT
             } else {
                 WIN_H_COMPACT
             };
-            window.resize(size(px(WIN_W), px(target_height)));
+            let current = window.viewport_size();
+            let width = if current.width.as_f32() > 200.0 {
+                current.width
+            } else {
+                px(WIN_W)
+            };
+            if (current.height.as_f32() - target_height).abs() > 1.0 {
+                window.resize(size(width, px(target_height)));
+            }
         }
         if self.refocus_requested {
             self.refocus_requested = false;
@@ -1496,12 +2212,8 @@ impl Launcher {
         }
 
         let top = self.render_top_bar(cx);
-        let search = self.render_search(cx);
-        let filters = self.render_filters(cx);
-        let body = self.render_body(cx);
-        let footer = self.render_footer(cx);
 
-        div()
+        let card = div()
             .relative()
             .flex()
             .flex_col()
@@ -1513,7 +2225,6 @@ impl Launcher {
             .bg(theme::card_background())
             .border_1()
             .border_color(theme::white(0x16))
-            .shadow(theme::card_shadows())
             .child(
                 div()
                     .absolute()
@@ -1523,12 +2234,19 @@ impl Launcher {
                     .h(px(1.))
                     .bg(theme::hairline_gradient()),
             )
-            .child(top)
-            .child(search)
-            .child(filters)
-            .child(body)
-            .child(footer)
-            .into_any_element()
+            .child(top);
+
+        if self.settings_open {
+            let body = self.render_settings(cx);
+            let footer = self.render_settings_footer(cx);
+            return card.child(body).child(footer).into_any_element();
+        }
+
+        let search = self.render_search(cx);
+        let filters = self.render_filters(cx);
+        let body = self.render_body(cx);
+        let footer = self.render_footer(cx);
+        card.child(search).child(filters).child(body).child(footer).into_any_element()
     }
 }
 
@@ -1584,9 +2302,12 @@ impl EntityInputHandler for Launcher {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return;
+        }
         self.marked_range = None;
         window.notify_text_input_changed(&self.focus_handle);
-        self.refresh_after_edit(true, cx);
+        self.refresh_after_edit(cx);
     }
 
     fn replace_text_in_range(
@@ -1596,6 +2317,9 @@ impl EntityInputHandler for Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -1609,7 +2333,7 @@ impl EntityInputHandler for Launcher {
         self.selection_reversed = false;
         self.marked_range.take();
         window.notify_text_input_changed(&self.focus_handle);
-        self.refresh_after_edit(true, cx);
+        self.refresh_after_edit(cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1620,6 +2344,9 @@ impl EntityInputHandler for Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -1645,8 +2372,7 @@ impl EntityInputHandler for Launcher {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
         window.notify_text_input_changed(&self.focus_handle);
-        let allow_auto_open = self.marked_range.is_none();
-        self.refresh_after_edit(allow_auto_open, cx);
+        self.refresh_after_edit(cx);
     }
 
     fn bounds_for_range(
@@ -1705,6 +2431,11 @@ impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.bootstrapped {
             self.bootstrapped = true;
+            hitkit::prepare_window(window, false);
+            if self.start_hidden {
+                self.hidden = true;
+                hitkit::hide_window(window);
+            }
             let subscription = cx.observe_window_activation(window, |this, window, cx| {
                 // Clicking outside the launcher dismisses it, just like a
                 // native spotlight panel. Plugin views run in the same window,
@@ -1725,11 +2456,11 @@ impl Render for Launcher {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(SHADOW_PAD))
             .font_family("Microsoft YaHei UI")
             .text_size(px(14.))
             .text_color(theme::text())
             .track_focus(&focus_handle)
+            .on_action(cx.listener(Self::on_detach))
             .on_action(cx.listener(Self::on_up))
             .on_action(cx.listener(Self::on_down))
             .on_action(cx.listener(Self::on_activate))
@@ -1790,8 +2521,23 @@ fn hint(key: &'static str, label: &'static str) -> impl IntoElement {
         )
 }
 
-/// Tinted glass icon tile showing a single glyph.
-fn icon_tile(icon: &str, accent: u32, size_px: f32, radius: f32, font_size: f32) -> impl IntoElement {
+/// Tinted glass icon tile showing an embedded SVG icon (`icons/...`) or a
+/// single glyph as fallback.
+pub(crate) fn icon_tile(icon: &str, accent: u32, size_px: f32, radius: f32, font_size: f32) -> kite_sdk::gpui::AnyElement {
+    let glyph: kite_sdk::gpui::AnyElement = if icon.starts_with("icons/") {
+        svg()
+            .path(SharedString::from(icon.to_string()))
+            .size(px(size_px * 0.56))
+            .text_color(rgb(accent))
+            .into_any_element()
+    } else {
+        div()
+            .text_size(px(font_size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(accent))
+            .child(icon.to_string())
+            .into_any_element()
+    };
     div()
         .size(px(size_px))
         .flex_none()
@@ -1802,10 +2548,19 @@ fn icon_tile(icon: &str, accent: u32, size_px: f32, radius: f32, font_size: f32)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(font_size))
+        .child(glyph)
+        .into_any_element()
+}
+
+/// Small section caption used by the settings page.
+fn section_title(title: &str) -> impl IntoElement {
+    div()
+        .pt(px(4.))
+        .pb(px(1.))
+        .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(accent))
-        .child(icon.to_string())
+        .text_color(theme::text_dim())
+        .child(title.to_string())
 }
 
 /// Mouse selection handling for the text input. GPUI calls these on the focused

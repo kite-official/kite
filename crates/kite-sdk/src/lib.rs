@@ -18,6 +18,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, Context, Entity, IntoElement, Render, WeakEntity, Window, div};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Version of the descriptor / callback ABI. Bump whenever the layout of
@@ -69,9 +70,9 @@ impl KiteStr {
 }
 
 /// One searchable command exposed by an extension. The primary `keyword`
-/// switches Kite into the extension view as soon as it is typed (or when the
-/// entry is activated from search); `keywords` holds comma separated aliases
-/// and extra search terms.
+/// is matched in search (typing it lists the command first) and pressing
+/// Enter opens the custom extension view; `keywords` holds comma separated
+/// aliases and extra search terms.
 #[repr(C)]
 pub struct CommandDescriptor {
     pub keyword: KiteStr,
@@ -89,6 +90,10 @@ pub struct HostView {
     render: RenderFn,
     destroy: DestroyFn,
     init_error: Option<String>,
+    /// Invoked when the extension calls [`ExtensionHost::close`]. Shared with
+    /// [`HostCtx`] so the host can re-bind it (for example after detaching the
+    /// view into its own window).
+    on_close: Option<Rc<RefCell<Box<dyn Fn(&mut App)>>>>,
     /// Keeps the callback context alive while the DLL holds a `HostHandle`.
     #[allow(dead_code)]
     host_ctx: Option<Arc<HostCtx>>,
@@ -99,7 +104,7 @@ pub struct HostView {
 /// below, so the DLL never needs to know the launcher's Rust `TypeId`s.
 struct HostCtx {
     view: WeakEntity<HostView>,
-    on_close: RefCell<Option<Box<dyn Fn(&mut App)>>>,
+    on_close: Rc<RefCell<Box<dyn Fn(&mut App)>>>,
 }
 
 unsafe extern "C" fn host_ctx_add_ref(ctx: *mut c_void) {
@@ -119,10 +124,14 @@ unsafe extern "C" fn host_ctx_notify(ctx: *mut c_void, cx: &mut App) {
 
 unsafe extern "C" fn host_ctx_close(ctx: *mut c_void, cx: &mut App) {
     let ctx = unsafe { &*(ctx as *const HostCtx) };
-    let callback = ctx.on_close.borrow_mut().take();
-    if let Some(callback) = callback {
-        callback(cx);
-    }
+    // Temporarily swap in a no-op so the callback can be invoked without
+    // holding the borrow and repeated close calls cannot recurse forever.
+    let callback = {
+        let mut slot = ctx.on_close.borrow_mut();
+        std::mem::replace(&mut *slot, Box::new(|_| {}))
+    };
+    callback(cx);
+    *ctx.on_close.borrow_mut() = callback;
 }
 
 /// Opaque, versioned handle to the host services owned by the launcher.
@@ -243,7 +252,8 @@ impl HostView {
         let create = desc.create;
         let render = desc.render;
         let destroy = desc.destroy;
-        let on_close: Box<dyn Fn(&mut App)> = Box::new(on_close);
+        let on_close: Rc<RefCell<Box<dyn Fn(&mut App)>>> =
+            Rc::new(RefCell::new(Box::new(on_close)));
         let keyword = desc
             .commands()
             .get(command_index)
@@ -261,6 +271,7 @@ impl HostView {
                         command_index,
                         desc.id()
                     )),
+                    on_close: None,
                     host_ctx: None,
                 };
             };
@@ -268,7 +279,7 @@ impl HostView {
             let host_view = cx.entity();
             let host_ctx = Arc::new(HostCtx {
                 view: host_view.downgrade(),
-                on_close: RefCell::new(Some(on_close)),
+                on_close: Rc::clone(&on_close),
             });
             let handle = HostHandle::from_ctx(&host_ctx);
             let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -286,6 +297,7 @@ impl HostView {
                     render,
                     destroy,
                     init_error: None,
+                    on_close: Some(on_close),
                     host_ctx: Some(host_ctx),
                 },
                 Ok(_) => HostView {
@@ -293,6 +305,7 @@ impl HostView {
                     render,
                     destroy,
                     init_error: Some("扩展初始化返回了空指针".into()),
+                    on_close: None,
                     host_ctx: None,
                 },
                 Err(payload) => HostView {
@@ -303,6 +316,7 @@ impl HostView {
                         "扩展初始化失败：{}",
                         panic_message(payload.as_ref())
                     )),
+                    on_close: None,
                     host_ctx: None,
                 },
             }
@@ -311,6 +325,16 @@ impl HostView {
 
     pub fn is_ok(&self) -> bool {
         self.init_error.is_none() && !self.instance.is_null()
+    }
+
+    /// Replace the callback invoked by [`ExtensionHost::close`].
+    ///
+    /// The launcher uses this when an extension view is detached into its own
+    /// window: closing then removes that window instead of returning to search.
+    pub fn set_on_close(&mut self, on_close: impl Fn(&mut App) + 'static) {
+        if let Some(slot) = &self.on_close {
+            *slot.borrow_mut() = Box::new(on_close);
+        }
     }
 
     fn error_view(&self, title: &str, detail: &str) -> AnyElement {

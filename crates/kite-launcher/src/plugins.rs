@@ -114,7 +114,13 @@ impl LoadedExtension {
             keywords.push(command.keyword.to_lowercase());
             keywords.push(ext_name.to_lowercase());
             let keyword_refs: Vec<&str> = keywords.iter().map(String::as_str).collect();
-            let alt_names: Vec<&str> = vec![ext_name.as_str()];
+            // Promote the trigger keyword and its aliases to alternate names so
+            // typing e.g. `color` ranks the extension command at the very top.
+            let mut alt_storage: Vec<String> = Vec::with_capacity(command.keywords.len() + 2);
+            alt_storage.push(ext_name.clone());
+            alt_storage.push(command.keyword.clone());
+            alt_storage.extend(command.keywords.iter().cloned());
+            let alt_names: Vec<&str> = alt_storage.iter().map(String::as_str).collect();
             let subtitle = if command.subtitle.is_empty() {
                 self.descriptor.description().to_string()
             } else {

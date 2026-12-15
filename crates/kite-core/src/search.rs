@@ -18,6 +18,8 @@ pub enum Action {
     CopyText(String),
     /// Enter an extension's custom GPUI view.
     OpenExtension { ext_index: usize, command_index: usize },
+    /// Open Kite's own settings page.
+    OpenSettings,
     /// Hide the launcher window.
     Hide,
     /// Quit Kite.
@@ -54,7 +56,8 @@ pub struct SearchItem {
     pub title: String,
     pub subtitle: String,
     pub category: Category,
-    /// Single glyph shown inside the tinted icon tile.
+    /// Icon reference: either a single glyph shown inside the tinted tile or
+    /// an embedded SVG asset path such as `icons/settings.svg`.
     pub icon: String,
     /// Accent colour as 0xRRGGBB.
     pub accent: u32,

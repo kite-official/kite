@@ -644,7 +644,7 @@ export_extension! {
     version: "0.1.0",
     author: "Kite",
     description: "专注计时器：25 分钟专注 + 5 分钟短休息，自定义 GPUI 环形进度界面",
-    icon: "时",
+    icon: "icons/timer.svg",
     accent: 0x7C9CFF,
     commands: [
         {
@@ -652,7 +652,7 @@ export_extension! {
             keywords: "pomo,focus,番茄,番茄钟,计时器,专注,计时,jsq,fq,dd",
             title: "番茄钟",
             subtitle: "专注计时 · 25 分钟工作法",
-            icon: "时",
+            icon: "icons/timer.svg",
             accent: 0x7C9CFF,
         }
     ],

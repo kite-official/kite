@@ -662,7 +662,7 @@ export_extension! {
     version: "0.1.0",
     author: "Kite",
     description: "实时查看 CPU、内存、磁盘、网络速率和占用最高的进程",
-    icon: "监",
+    icon: "icons/monitor.svg",
     accent: 0x22D3EE,
     commands: [
         {
@@ -670,7 +670,7 @@ export_extension! {
             keywords: "sysmon,monitor,系统监控,监控,性能,进程,jk,xtjk,jc",
             title: "系统监控",
             subtitle: "CPU · 内存 · 磁盘 · 网络 · 进程",
-            icon: "监",
+            icon: "icons/monitor.svg",
             accent: 0x22D3EE,
         }
     ],
