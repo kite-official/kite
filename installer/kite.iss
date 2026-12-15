@@ -56,7 +56,6 @@ UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\kite.exe
 #ifdef IconFile
 SetupIconFile={#IconFile}
-UninstallIconFile={#IconFile}
 #endif
 
 [Tasks]
