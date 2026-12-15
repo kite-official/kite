@@ -1,0 +1,18 @@
+[package]
+name = "kite-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kite"
+path = "src/main.rs"
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+kite-core.workspace = true
+kite-sdk.workspace = true
+libloading.workspace = true
+windows-sys.workspace = true

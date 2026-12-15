@@ -1,0 +1,9 @@
+/target/
+/dist/
+/.workbuddy/
+/BUI/
+# Local checkout of the kite-ext-color template used while developing
+# examples; its canonical repository is https://github.com/kite-official/kite-ext-color
+/extensions/kite-ext-color/
+*.log
+*.zip

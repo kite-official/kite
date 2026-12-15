@@ -1,0 +1,5 @@
+[env]
+# GPUI's D3D11 renderer needs precompiled HLSL shaders. `fxc.exe` ships with
+# the Windows SDK, which may not be installed; tools/compile_shaders.py builds
+# the same .cso files through the system d3dcompiler_47.dll instead.
+GPUI_SHADERS_DIR = { value = "assets/shaders", relative = true }

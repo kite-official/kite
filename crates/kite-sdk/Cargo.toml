@@ -1,0 +1,9 @@
+[package]
+name = "kite-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust + GPUI extension SDK for the Kite launcher"
+
+[dependencies]
+gpui.workspace = true

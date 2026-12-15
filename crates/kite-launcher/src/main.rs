@@ -1,0 +1,132 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! Kite — a fast, native launcher for Windows built with Rust and GPUI.
+//!
+//! Press Alt + Space anywhere to summon the panel; type to search installed
+//! applications, system settings and bundled commands; type an extension
+//! keyword (for example `mon` or `timer`) to open a native GPUI view loaded
+//! from a DLL.
+
+mod actions;
+mod assets;
+mod hotkey;
+mod input_element;
+mod launcher;
+mod plugins;
+mod theme;
+
+use assets::Assets;
+use kite_sdk::gpui::{App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size};
+use launcher::{Launcher, WIN_H_COMPACT, WIN_W};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A single running instance is enforced with a named mutex so repeated
+/// launches do not spawn a second tray-less process.
+fn acquire_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\KiteLauncher.SingleInstance.v1\0".encode_utf16().collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+fn register_key_bindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", actions::Up, None),
+        KeyBinding::new("down", actions::Down, None),
+        KeyBinding::new("enter", actions::Activate, None),
+        KeyBinding::new("escape", actions::Dismiss, None),
+        KeyBinding::new("tab", actions::FilterNext, None),
+        KeyBinding::new("shift-tab", actions::FilterPrev, None),
+        KeyBinding::new("backspace", actions::Backspace, None),
+        KeyBinding::new("delete", actions::Delete, None),
+        KeyBinding::new("left", actions::Left, None),
+        KeyBinding::new("right", actions::Right, None),
+        KeyBinding::new("shift-left", actions::SelectLeft, None),
+        KeyBinding::new("shift-right", actions::SelectRight, None),
+        KeyBinding::new("home", actions::Home, None),
+        KeyBinding::new("end", actions::End, None),
+        KeyBinding::new("ctrl-a", actions::SelectAll, None),
+        KeyBinding::new("ctrl-v", actions::Paste, None),
+        KeyBinding::new("ctrl-c", actions::Copy, None),
+        KeyBinding::new("ctrl-x", actions::Cut, None),
+    ]);
+}
+
+fn main() {
+    if !acquire_single_instance() {
+        eprintln!("[kite] 已有实例在运行，退出。");
+        return;
+    }
+
+    // Register the global hotkey before creating any window so a conflict is
+    // surfaced inside the UI rather than silently ignored.
+    let (hotkey_tx, hotkey_rx) = async_channel::unbounded::<()>();
+    let hotkey_error = hotkey::spawn_alt_space_hotkey(hotkey_tx).err();
+    if let Some(error) = &hotkey_error {
+        eprintln!("[kite] 热键注册失败: {error}");
+    }
+
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx| {
+            register_key_bindings(cx);
+
+            let window_slot: Rc<RefCell<Option<kite_sdk::gpui::AnyWindowHandle>>> = Rc::new(RefCell::new(None));
+
+            let bounds = cx
+                .primary_display()
+                .map(|display| {
+                    let visible = display.visible_bounds();
+                    let x = visible.origin.x + (visible.size.width - px(WIN_W)) / 2.0;
+                    let y = visible.origin.y + px(92.0);
+                    Bounds::new(point(x, y), size(px(WIN_W), px(WIN_H_COMPACT)))
+                })
+                .unwrap_or_else(|| Bounds::new(point(px(240.0), px(92.0)), size(px(WIN_W), px(WIN_H_COMPACT))));
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Kite".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                kind: WindowKind::PopUp,
+                focus: true,
+                show: true,
+                is_resizable: false,
+                is_minimizable: true,
+                is_movable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+
+            let slot_for_window = window_slot.clone();
+            let hotkey_rx_for_window = hotkey_rx.clone();
+            let hotkey_error_for_window = hotkey_error.clone();
+            let opening = cx.open_window(options, move |window, cx| {
+                *slot_for_window.borrow_mut() = Some(window.window_handle());
+                let slot = slot_for_window.clone();
+                let rx = hotkey_rx_for_window.clone();
+                let error = hotkey_error_for_window.clone();
+                cx.new(|cx| Launcher::new(cx, slot, rx, error))
+            });
+
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("[kite] 无法创建窗口: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+
+            cx.activate(true);
+        });
+}
