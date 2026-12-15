@@ -9,6 +9,14 @@ fn default_close_to_tray() -> bool {
     true
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PendingReplace {
+    /// Staged DLL file downloaded by the marketplace.
+    pub from: String,
+    /// Destination DLL path that was locked while the launcher was running.
+    pub to: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Closing the launcher window hides it to the tray instead of quitting.
@@ -17,6 +25,16 @@ pub struct AppSettings {
     /// Launch Kite automatically at sign-in (HKCU Run entry).
     #[serde(default)]
     pub autostart: bool,
+    /// Extension ids the user has disabled in settings.
+    #[serde(default)]
+    pub disabled_extensions: Vec<String>,
+    /// Extension DLL paths queued for deletion at the next launch (the file
+    /// was still loaded by the running launcher when it was uninstalled).
+    #[serde(default)]
+    pub pending_delete: Vec<String>,
+    /// Downloaded DLL updates waiting to replace locked files at next launch.
+    #[serde(default)]
+    pub pending_replace: Vec<PendingReplace>,
 }
 
 impl Default for AppSettings {
@@ -24,6 +42,9 @@ impl Default for AppSettings {
         Self {
             close_to_tray: true,
             autostart: false,
+            disabled_extensions: Vec::new(),
+            pending_delete: Vec::new(),
+            pending_replace: Vec::new(),
         }
     }
 }
@@ -34,10 +55,14 @@ fn settings_path() -> PathBuf {
 
 impl AppSettings {
     pub fn load() -> Self {
-        fs::read_to_string(settings_path())
+        let mut settings = fs::read_to_string(settings_path())
             .ok()
             .and_then(|text| serde_json::from_str::<AppSettings>(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The Run entry is what actually starts Kite at sign-in, and the
+        // installer writes it too, so it wins over the stored flag.
+        settings.autostart = autostart_registered();
+        settings
     }
 
     pub fn save(&self) {
@@ -50,6 +75,45 @@ impl AppSettings {
                 eprintln!("[kite] 无法保存设置: {error}");
             }
         }
+    }
+}
+
+/// Whether the per-user Run entry currently exists (the installer can create
+/// it as well, so this is the source of truth for the settings toggle).
+pub fn autostart_registered() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+        .encode_utf16()
+        .collect();
+    let value_name: Vec<u16> = "Kite\0".encode_utf16().collect();
+
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let rc = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        );
+        if rc != 0 {
+            return false;
+        }
+        let mut data_type: u32 = 0;
+        let mut size: u32 = 0;
+        let found = RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null(),
+            &mut data_type,
+            std::ptr::null_mut(),
+            &mut size,
+        ) == 0;
+        RegCloseKey(hkey);
+        found && size > 0
     }
 }
 

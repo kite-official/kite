@@ -13,12 +13,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HGDIOBJ,
 };
-use windows_sys::Win32::System::Com::{CoTaskMemFree, CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::core::GUID;
+use windows_sys::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
+    ExtractIconExW, SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_PIDL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use std::path::Path;
 
 pub struct AppIcons {
     cache: HashMap<String, Option<Arc<Image>>>,
@@ -77,12 +82,117 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
+const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);
+const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214F9_0000_0000_C000_000000000046);
+const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_C000_000000000046);
+
+/// Raw COM vtable call helpers for `IShellLinkW` / `IPersistFile` (only the
+/// few methods needed to resolve a `.lnk` target and its custom icon).
+unsafe fn com_release(obj: *mut c_void) {
+    if obj.is_null() {
+        return;
+    }
+    unsafe {
+        let vtable = *(obj as *const *const *const c_void);
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*vtable.add(2));
+        release(obj);
+    }
+}
+
+unsafe fn com_query_interface(obj: *mut c_void, iid: &GUID) -> *mut c_void {
+    unsafe {
+        let vtable = *(obj as *const *const *const c_void);
+        let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*vtable.add(0));
+        let mut out: *mut c_void = std::ptr::null_mut();
+        if query(obj, iid, &mut out) == 0 {
+            out
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Resolve a `.lnk` file into `(target, icon_location, icon_index)`.
+fn resolve_shortcut(path: &str) -> Option<(String, String, i32)> {
     ensure_com();
-    // Expand `%SystemRoot%`-style variables that occasionally appear in shell
-    // paths before asking the shell for the icon.
-    let expanded = expand_env(path);
-    let wide_path = wide(&expanded);
+    let wide_path = wide(path);
+    unsafe {
+        let mut link: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_LINK,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ISHELL_LINK_W,
+            &mut link,
+        );
+        if hr != 0 || link.is_null() {
+            return None;
+        }
+        let persist = com_query_interface(link, &IID_IPERSIST_FILE);
+        if persist.is_null() {
+            com_release(link);
+            return None;
+        }
+        let vtable_p = *(persist as *const *const *const c_void);
+        let load: unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32 =
+            std::mem::transmute(*vtable_p.add(5));
+        let hr = load(persist, wide_path.as_ptr(), 0);
+        com_release(persist);
+        if hr != 0 {
+            com_release(link);
+            return None;
+        }
+
+        let vtable_l = *(link as *const *const *const c_void);
+        let get_path: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32 =
+            std::mem::transmute(*vtable_l.add(3));
+        let get_icon_location: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> i32 =
+            std::mem::transmute(*vtable_l.add(16));
+
+        let mut path_buf = vec![0u16; 1024];
+        let mut target = String::new();
+        if get_path(link, path_buf.as_mut_ptr(), path_buf.len() as i32, std::ptr::null_mut(), 0) == 0 {
+            target = utf16_to_string(&path_buf);
+        }
+        let mut icon_buf = vec![0u16; 1024];
+        let mut icon_index = 0i32;
+        let mut icon_location = String::new();
+        if get_icon_location(link, icon_buf.as_mut_ptr(), icon_buf.len() as i32, &mut icon_index) == 0 {
+            icon_location = utf16_to_string(&icon_buf);
+        }
+        com_release(link);
+        Some((target, icon_location, icon_index))
+    }
+}
+
+fn utf16_to_string(buffer: &[u16]) -> String {
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
+/// Icon for a regular file (exe / dll / ico / ...), without the shortcut
+/// overlay badge that the shell adds to `.lnk` icons.
+fn icon_png_from_file(path: &str, icon_index: i32) -> Option<Vec<u8>> {
+    let wide_path = wide(path);
+    unsafe {
+        if icon_index > 0 {
+            let mut large: HICON = std::ptr::null_mut();
+            let count = ExtractIconExW(wide_path.as_ptr(), icon_index, &mut large, std::ptr::null_mut(), 1);
+            if count > 0 && !large.is_null() {
+                let png = hicon_to_png(large);
+                DestroyIcon(large);
+                if png.is_some() {
+                    return png;
+                }
+            }
+        }
+        shell_icon_png(&wide_path)
+    }
+}
+
+unsafe fn shell_icon_png(wide_path: &[u16]) -> Option<Vec<u8>> {
     unsafe {
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let ok = SHGetFileInfoW(
@@ -99,6 +209,31 @@ fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
         DestroyIcon(info.hIcon);
         png
     }
+}
+
+fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
+    ensure_com();
+    // Expand `%SystemRoot%`-style variables that occasionally appear in shell
+    // paths before asking the shell for the icon.
+    let expanded = expand_env(path);
+    // A .lnk icon returned by the shell carries the shortcut arrow overlay;
+    // resolve the shortcut and extract the icon from its target (or custom
+    // icon location) instead so app icons stay clean.
+    if let Some((target, icon_location, icon_index)) = resolve_shortcut(&expanded) {
+        let icon_location = expand_env(icon_location.trim());
+        if !icon_location.is_empty() {
+            if let Some(png) = icon_png_from_file(&icon_location, icon_index) {
+                return Some(png);
+            }
+        }
+        let target = expand_env(target.trim());
+        if !target.is_empty() && Path::new(&target).exists() {
+            if let Some(png) = icon_png_from_file(&target, 0) {
+                return Some(png);
+            }
+        }
+    }
+    unsafe { shell_icon_png(&wide(&expanded)) }
 }
 
 fn icon_png_from_app_id(app_id: &str) -> Option<Vec<u8>> {

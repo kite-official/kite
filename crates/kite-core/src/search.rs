@@ -138,6 +138,19 @@ impl SearchItem {
         if q.is_empty() {
             return Some(0);
         }
+        // Extension commands may be invoked with inline arguments after the
+        // trigger keyword (`md5 hello`, `json {"a":1}`); match the trigger only
+        // so the argument tokens don't have to match the search index.
+        if self.category == Category::Extension {
+            if let Some((head, rest)) = q.split_once(char::is_whitespace) {
+                if !head.is_empty()
+                    && !rest.trim().is_empty()
+                    && self.names.iter().any(|name| name == head)
+                {
+                    return Some(900);
+                }
+            }
+        }
         let mut total = 0;
         for token in q.split_whitespace() {
             total += self.token_score(token)?;
@@ -302,5 +315,28 @@ mod tests {
         assert!(item.score("gc").unwrap() > 800);
         assert!(item.score("gch").is_some());
         assert!(item.score("google firefox").is_none());
+    }
+
+    #[test]
+    fn extension_commands_accept_inline_arguments() {
+        let ext = SearchItem::new(
+            "ext:kite.codehelper:base64decode",
+            "Base64 解码",
+            "Base64 字符串解码",
+            Category::Extension,
+            "icons/code.svg",
+            0x60A5FA,
+            Action::OpenExtension {
+                ext_index: 0,
+                command_index: 1,
+            },
+            &["编码小助手", "base64decode", "base64解码"],
+            &["base64decode", "base64解码", "编码小助手"],
+        );
+        assert!(ext.score("base64decode SGVsbG8gV29ybGQ=").is_some());
+        assert!(ext.score("base64decode").is_some());
+        // Arguments are required after the trigger.
+        assert!(ext.score("base64decode ").is_some());
+        assert!(ext.score("SGVsbG8gV29ybGQ=").is_none());
     }
 }

@@ -17,6 +17,98 @@ pub struct InputElement {
     pub launcher: Entity<Launcher>,
 }
 
+// ---------------------------------------------------------------------------
+// Extension input forwarding
+// ---------------------------------------------------------------------------
+
+/// Numeric tags shared with extension DLLs through `kite_extension_input_v1`.
+/// Keep these in sync with the two extension crates (copy the constants).
+pub const INPUT_TEXT: u32 = 0;
+pub const INPUT_BACKSPACE: u32 = 1;
+pub const INPUT_DELETE: u32 = 2;
+pub const INPUT_LEFT: u32 = 3;
+pub const INPUT_RIGHT: u32 = 4;
+pub const INPUT_SELECT_LEFT: u32 = 5;
+pub const INPUT_SELECT_RIGHT: u32 = 6;
+pub const INPUT_UP: u32 = 7;
+pub const INPUT_DOWN: u32 = 8;
+pub const INPUT_HOME: u32 = 9;
+pub const INPUT_END: u32 = 10;
+pub const INPUT_SELECT_ALL: u32 = 11;
+pub const INPUT_PASTE: u32 = 12;
+pub const INPUT_COPY: u32 = 13;
+pub const INPUT_CUT: u32 = 14;
+pub const INPUT_ENTER: u32 = 15;
+
+/// Invisible strip rendered above an active extension view. Its only job is to
+/// keep the launcher registered as the window's text input handler (and keep
+/// the launcher focus handle focused) so typed characters, IME commits and
+/// key actions can be forwarded to the extension DLL.
+pub struct ExtensionInputElement {
+    pub launcher: Entity<Launcher>,
+}
+
+impl Element for ExtensionInputElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = px(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (focus_handle, launcher) = {
+            let state = self.launcher.read(cx);
+            (state.focus_handle.clone(), self.launcher.clone())
+        };
+        if !focus_handle.is_focused(window) {
+            window.focus(&focus_handle, cx);
+        }
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, launcher),
+            cx,
+        );
+    }
+}
+
 pub struct PrepaintState {
     pub line: Option<ShapedLine>,
     pub cursor: Option<PaintQuad>,
@@ -218,4 +310,144 @@ fn line_cursor_cache(
         input.last_layout = Some(line);
         input.last_bounds = Some(bounds);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Marketplace search field (settings → Extensions tab)
+// ---------------------------------------------------------------------------
+
+/// Single-line text field for the extension marketplace search. Registers the
+/// launcher as the window's text input handler while rendered so keystrokes
+/// and IME commits are routed to `Launcher::append_market_query`.
+pub struct MarketSearchElement {
+    pub launcher: Entity<Launcher>,
+}
+
+pub struct MarketSearchPrepaint {
+    pub line: Option<ShapedLine>,
+    pub cursor: Option<PaintQuad>,
+}
+
+impl Element for MarketSearchElement {
+    type RequestLayoutState = ();
+    type PrepaintState = MarketSearchPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = px(18.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let input = self.launcher.read(cx);
+        let query = input.market_query().to_string();
+        let focused = input.market_search_is_focused();
+        let style = window.text_style();
+        let font_size = px(12.5);
+        let (display_text, color): (String, Hsla) = if query.is_empty() {
+            (
+                "搜索扩展（名称、描述、作者）".to_string(),
+                theme::text_dim().into(),
+            )
+        } else {
+            (query.clone(), theme::text().into())
+        };
+        let run = TextRun {
+            len: display_text.len(),
+            font: style.font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(display_text.into(), font_size, &[run], None);
+        let cursor_x = line.x_for_index(query.len());
+        let cursor = if focused {
+            Some(fill(
+                Bounds::new(
+                    point(bounds.left() + cursor_x, bounds.top() + px(2.)),
+                    size(px(1.5), px(14.)),
+                ),
+                theme::accent(),
+            ))
+        } else {
+            None
+        };
+        MarketSearchPrepaint {
+            line: Some(line),
+            cursor,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.launcher.read(cx).focus_handle.clone();
+        let launcher = self.launcher.clone();
+        let focus_for_down = focus_handle.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && bounds.contains(&event.position) {
+                window.focus(&focus_for_down, cx);
+                let _ = launcher.update(cx, |launcher, cx| {
+                    launcher.focus_market_search(cx);
+                });
+            }
+        });
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.launcher.clone()),
+            cx,
+        );
+        // Cache the field bounds so the IME candidate window can be placed
+        // next to the marketplace query caret.
+        self.launcher.update(cx, |input, _| {
+            input.market_last_bounds = Some(bounds);
+        });
+        if let Some(cursor) = prepaint.cursor.take() {
+            window.paint_quad(cursor);
+        }
+        let Some(line) = prepaint.line.take() else {
+            return;
+        };
+        let _ = line.paint(
+            bounds.origin,
+            px(18.),
+            kite_sdk::gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
 }

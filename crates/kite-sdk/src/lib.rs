@@ -327,6 +327,14 @@ impl HostView {
         self.init_error.is_none() && !self.instance.is_null()
     }
 
+    /// Raw pointer to the DLL-side extension instance. It stays valid for as
+    /// long as this host view is alive. The launcher uses it to invoke optional
+    /// extension exports (for example `kite_extension_input_v1`) that are not
+    /// part of the versioned descriptor layout.
+    pub fn instance_ptr(&self) -> *mut c_void {
+        self.instance
+    }
+
     /// Replace the callback invoked by [`ExtensionHost::close`].
     ///
     /// The launcher uses this when an extension view is detached into its own

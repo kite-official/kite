@@ -20,7 +20,12 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 
 ## 下载与安装
 
-从 [Releases](https://github.com/kite-official/kite/releases) 下载最新的 `kite-windows-x64.zip` 并解压：
+从 [Releases](https://github.com/kite-official/kite/releases) 下载最新的 `KiteSetup-<版本>.exe`（Inno Setup 安装程序）：
+
+- **当前用户安装**，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Kite`；
+- 安装时可勾选「创建桌面快捷方式」「开机自动启动」，自带卸载程序（设置 → 应用 → Kite）。
+
+也可以下载免安装的 `kite-windows-x64.zip` 并解压：
 
 ```text
 kite.exe
@@ -31,7 +36,11 @@ extensions/
   kite_ext_monitor.dll
 ```
 
-双击 `kite.exe` 运行。也可以把任意扩展 DLL（例如 [kite-ext-color 的 Release](https://github.com/kite-official/kite-ext-color/releases)）放进 `extensions/` 目录或直接放在 `kite.exe` 旁边（`kite_ext_*.dll`），启动器会自动发现。
+双击 `kite.exe` 运行。也可以把任意扩展 DLL（例如 [kite-ext-color 的 Release](https://github.com/kite-official/kite-ext-color/releases)）放进 `extensions/` 目录或直接放在 `kite.exe` 旁边（`kite_ext_*.dll`），启动器会自动发现；设置 → 扩展 里可以直接从 GitHub 市场（`kite-ext` topic）搜索并安装扩展。
+
+### 更新
+
+Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-official/kite/releases) 是否有新版本；也可以在 **设置 → 常规 → 关于** 点击「检查更新」。发现新版本后点击「下载并安装 vX.Y.Z」，Kite 会下载 `KiteSetup-<版本>.exe` 并静默运行（自动关闭当前实例、替换文件、安装完成后重新启动）。
 
 > 扩展 DLL 与启动器必须在同一构建环境（同一 rustc、同一依赖与 profile）编译，框架会校验扩展的 ABI 版本。请从 CI 发布会话配对下载启动器与扩展；不要把本机自编译的 DLL 与 Release 启动器混用。
 
@@ -89,6 +98,7 @@ python tools/package.py `
 
 - `.github/workflows/build.yml` 调用独立仓库 [kite-build-actions](https://github.com/kite-official/kite-build-actions) 的可复用工作流 `build-launcher.yml`。
 - 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip`。
+- 开启 `build_setup: true` 后，CI 会用 Inno Setup 6 编译 `installer/kite.iss`，产出 `KiteSetup-<版本>.exe`（`kite-setup` 工件，标签构建时同样作为 Release 资产发布）；图标由 `python tools/make_ico.py assets/icon.png dist/kite.ico` 生成。
 - CI 固定使用 `1.100.0-x86_64-pc-windows-msvc` 工具链，与扩展构建工作流保持一致，保证 ABI 匹配。
 
 ## 开发扩展
@@ -143,7 +153,8 @@ crates/
                   结果列表、扩展宿主、热键、插件加载、主题；
                   另含设置页（settings.rs）、托盘（tray.rs）、Win32 窗口增强
                   （hitkit.rs：无边框缩放 / 拖动 / 置顶 / 窗口图标 / 零边框
-                  WM_NCCALCSIZE）、真实图标提取（icons.rs）、独立窗口（detached.rs）
+                  WM_NCCALCSIZE）、真实图标提取（icons.rs）、独立窗口（detached.rs）、
+                  GitHub 扩展市场（market.rs）、更新检查与安装（update.rs）
 extensions/
   kite-ext-focus/   番茄钟示例扩展（cdylib）
   kite-ext-monitor/ 系统监控示例扩展（cdylib）
@@ -154,13 +165,18 @@ assets/
 tools/
   compile_shaders.py  用系统 d3dcompiler_47.dll 预编译着色器
   package.py          组装 Windows 发布 zip
+  make_ico.py         把 assets/icon.png 转成多尺寸 Windows .ico（仅标准库）
+installer/
+  kite.iss            Inno Setup 安装脚本（当前用户安装、可选开机自启 / 桌面快捷方式）
 .github/workflows/build.yml  调用 kite-build-actions 构建/发布
 ```
 
 独立仓库：
 
 - [kite-build-actions](https://github.com/kite-official/kite-build-actions) — 可复用构建工作流；
-- [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 模板仓库 + 色彩转换示例扩展。
+- [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 模板仓库 + 色彩转换示例扩展；
+- [kite-ext-json](https://github.com/kite-official/kite-ext-json) — JSON 编辑器扩展（格式化、折叠、去注释、压缩复制、转 XML / TypeScript、JS 路径过滤）；
+- [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手扩展（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）。
 
 ## 许可
 

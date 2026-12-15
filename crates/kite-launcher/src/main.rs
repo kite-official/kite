@@ -16,10 +16,12 @@ mod hotkey;
 mod icons;
 mod input_element;
 mod launcher;
+mod market;
 mod plugins;
 mod settings;
 mod theme;
 mod tray;
+mod update;
 
 use assets::Assets;
 use kite_sdk::gpui::{
@@ -52,8 +54,6 @@ fn register_key_bindings(cx: &mut App) {
         KeyBinding::new("down", actions::Down, None),
         KeyBinding::new("enter", actions::Activate, None),
         KeyBinding::new("escape", actions::Dismiss, None),
-        KeyBinding::new("tab", actions::FilterNext, None),
-        KeyBinding::new("shift-tab", actions::FilterPrev, None),
         KeyBinding::new("backspace", actions::Backspace, None),
         KeyBinding::new("delete", actions::Delete, None),
         KeyBinding::new("left", actions::Left, None),
@@ -71,7 +71,12 @@ fn register_key_bindings(cx: &mut App) {
 }
 
 fn main() {
-    if !acquire_single_instance() {
+    // Test harness mode: no single-instance guard, no global hotkey and no
+    // tray icon, so an automated run never interferes with a Kite instance
+    // the user is already running.
+    let test_mode = std::env::var_os("KITE_TEST_MODE").is_some();
+
+    if !test_mode && !acquire_single_instance() {
         eprintln!("[kite] 已有实例在运行，退出。");
         return;
     }
@@ -82,17 +87,25 @@ fn main() {
     // Register the global hotkey before creating any window so a conflict is
     // surfaced inside the UI rather than silently ignored.
     let (hotkey_tx, hotkey_rx) = async_channel::unbounded::<()>();
-    let hotkey_error = hotkey::spawn_alt_space_hotkey(hotkey_tx).err();
+    let hotkey_error = if test_mode {
+        None
+    } else {
+        hotkey::spawn_alt_space_hotkey(hotkey_tx).err()
+    };
     if let Some(error) = &hotkey_error {
         eprintln!("[kite] 热键注册失败: {error}");
     }
 
     let (tray_tx, tray_rx) = async_channel::unbounded::<tray::TrayCommand>();
-    let (mut tray_icon, tray_error) = match tray::spawn(tray_tx) {
-        Ok(icon) => (Some(icon), None),
-        Err(error) => {
-            eprintln!("[kite] 托盘图标不可用: {error}");
-            (None, Some(error))
+    let (mut tray_icon, tray_error) = if test_mode {
+        (None, None)
+    } else {
+        match tray::spawn(tray_tx) {
+            Ok(icon) => (Some(icon), None),
+            Err(error) => {
+                eprintln!("[kite] 托盘图标不可用: {error}");
+                (None, Some(error))
+            }
         }
     };
 

@@ -9,8 +9,6 @@ actions!(
         Down,
         Activate,
         Dismiss,
-        FilterNext,
-        FilterPrev,
         Backspace,
         Delete,
         Left,

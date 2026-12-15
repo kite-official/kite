@@ -7,7 +7,7 @@ resolver = "3"
 members = ["crates/*", "extensions/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
@@ -26,6 +26,7 @@ sysinfo = "0.40"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",

@@ -15,4 +15,5 @@ jobs:
     uses: kite-official/kite-build-actions/.github/workflows/build-launcher.yml@main
     with:
       run_tests: true
+      build_setup: true
       publish_release: ${{ startsWith(github.ref, 'refs/tags/v') }}

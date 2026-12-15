@@ -25,9 +25,15 @@ pub struct LoadedExtension {
     /// Keeps the DLL mapped for as long as any descriptor or view uses it.
     pub _lib: Arc<Library>,
     pub descriptor: &'static ExtensionDescriptor,
-    #[allow(dead_code)]
     pub path: PathBuf,
     pub commands: Vec<LoadedCommand>,
+    /// False when the user disabled the extension in settings; disabled
+    /// extensions keep their metadata for the settings list but are excluded
+    /// from the search index.
+    pub enabled: bool,
+    /// True when the DLL lives in `%APPDATA%\Kite\extensions` (installed from
+    /// the marketplace) rather than next to the launcher.
+    pub user_installed: bool,
 }
 
 impl LoadedExtension {
@@ -98,9 +104,10 @@ impl LoadedExtension {
         Ok(Self {
             _lib: Arc::new(lib),
             descriptor,
-            #[allow(dead_code)]
-    path: path.to_path_buf(),
+            path: path.to_path_buf(),
             commands,
+            enabled: true,
+            user_installed: false,
         })
     }
 
@@ -152,32 +159,94 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Find candidate extension DLLs. Search order:
+/// Per-user extension directory (`%APPDATA%\Kite\extensions`). Extensions
+/// installed from the GitHub marketplace live here so installing and
+/// uninstalling never needs administrator rights.
+pub fn user_extensions_dir() -> PathBuf {
+    kite_core::usage::config_dir().join("extensions")
+}
+
+/// Finish file operations that could not complete while the launcher was
+/// running (the DLL was mapped by the process). Called once at startup before
+/// any extension is loaded.
+pub fn process_pending_ops(settings: &mut crate::settings::AppSettings) {
+    let mut changed = false;
+    if !settings.pending_delete.is_empty() {
+        let mut remaining = Vec::new();
+        for path in settings.pending_delete.drain(..) {
+            changed = true;
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => remaining.push(path),
+            }
+        }
+        settings.pending_delete = remaining;
+    }
+    if !settings.pending_replace.is_empty() {
+        let mut remaining = Vec::new();
+        for item in settings.pending_replace.drain(..) {
+            changed = true;
+            match std::fs::copy(&item.from, &item.to) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&item.from);
+                }
+                Err(_) => remaining.push(item),
+            }
+        }
+        settings.pending_replace = remaining;
+    }
+    if changed {
+        settings.save();
+    }
+}
+
+/// Find candidate extension DLLs. Search order (first hit per extension id
+/// wins):
 /// 1. `KITE_EXTENSIONS_DIR` when set (overrides discovery),
-/// 2. `<exe_dir>/extensions/*.dll` (distribution layout),
-/// 3. `<exe_dir>/kite_ext_*.dll` (cargo workspace build output layout).
+/// 2. `%APPDATA%\Kite\extensions\*.dll` (user installed from marketplace),
+/// 3. `<exe_dir>/extensions/*.dll` (distribution layout),
+/// 4. `<exe_dir>/kite_ext_*.dll` (cargo workspace build output layout).
 pub fn discover_extension_paths() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(custom) = std::env::var_os("KITE_EXTENSIONS_DIR") {
         if let Ok(entries) = std::fs::read_dir(PathBuf::from(custom)) {
+            let mut group = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 if is_dll(&path) {
-                    candidates.push(path);
+                    group.push(path);
                 }
             }
+            group.sort();
+            candidates.extend(group);
         }
     } else {
-        let exe = exe_dir();
-        if let Ok(entries) = std::fs::read_dir(exe.join("extensions")) {
+        if let Ok(entries) = std::fs::read_dir(user_extensions_dir()) {
+            let mut group = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 if is_dll(&path) {
-                    candidates.push(path);
+                    group.push(path);
                 }
             }
+            group.sort();
+            candidates.extend(group);
+        }
+        let exe = exe_dir();
+        if let Ok(entries) = std::fs::read_dir(exe.join("extensions")) {
+            let mut group = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if is_dll(&path) {
+                    group.push(path);
+                }
+            }
+            group.sort();
+            candidates.extend(group);
         }
         if let Ok(entries) = std::fs::read_dir(&exe) {
+            let mut group = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 let is_ext_name = path
@@ -185,13 +254,14 @@ pub fn discover_extension_paths() -> Vec<PathBuf> {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.to_lowercase().starts_with("kite_ext_"));
                 if is_ext_name && is_dll(&path) {
-                    candidates.push(path);
+                    group.push(path);
                 }
             }
+            group.sort();
+            candidates.extend(group);
         }
     }
 
-    candidates.sort();
     let mut seen = HashSet::new();
     candidates
         .into_iter()
@@ -209,15 +279,23 @@ fn is_dll(path: &Path) -> bool {
 }
 
 /// Load every valid extension DLL, collecting human-readable errors for the
-/// ones that failed.
-pub fn load_extensions() -> (Vec<LoadedExtension>, Vec<String>) {
+/// ones that failed. `disabled` marks extensions that load but stay out of
+/// the search index; `skip_paths` lists files queued for deletion.
+pub fn load_extensions(disabled: &[String], skip_paths: &[PathBuf]) -> (Vec<LoadedExtension>, Vec<String>) {
+    let user_dir = user_extensions_dir();
     let mut loaded = Vec::new();
     let mut errors = Vec::new();
     let mut seen_ids = HashSet::new();
     for path in discover_extension_paths() {
+        if skip_paths.iter().any(|skip| skip == &path) {
+            continue;
+        }
         match LoadedExtension::load(&path) {
-            Ok(extension) => {
-                if seen_ids.insert(extension.descriptor.id().to_string()) {
+            Ok(mut extension) => {
+                let id = extension.descriptor.id().to_string();
+                if seen_ids.insert(id.clone()) {
+                    extension.enabled = !disabled.iter().any(|item| item == &id);
+                    extension.user_installed = path.starts_with(&user_dir);
                     loaded.push(extension);
                 }
             }
@@ -227,7 +305,49 @@ pub fn load_extensions() -> (Vec<LoadedExtension>, Vec<String>) {
     (loaded, errors)
 }
 
-/// Create the host view for an extension command.
+/// Optional extension entry point for keyboard/text input forwarded from the
+/// launcher window. Extensions that don't export `kite_extension_input_v1`
+/// simply never receive input events.
+///
+/// Signature: `(instance, kind, text_ptr, text_len, cx)`. `kind` is one of the
+/// `INPUT_*` tags in [`crate::input_element`]; `text_ptr..text_ptr + text_len`
+/// is UTF-8 for text events and empty for key events.
+pub type ExtensionInputFn = unsafe fn(*mut std::ffi::c_void, u32, *const u8, usize, &mut App);
+
+fn extension_input_fn(extension: &LoadedExtension) -> Option<ExtensionInputFn> {
+    // SAFETY: the symbol, when present, is generated by the extension with the
+    // exact signature above; its instance pointer is only used while the
+    // library stays loaded inside `_lib`.
+    unsafe {
+        extension
+            ._lib
+            .get::<ExtensionInputFn>(b"kite_extension_input_v1\0")
+            .ok()
+            .map(|symbol| *symbol)
+    }
+}
+
+/// Optional extension entry point used to place the IME candidate window next
+/// to the extension's own caret.
+///
+/// Signature: `(instance, cx, out)` where `out` points at `[x, y, width, height]`
+/// in window logical pixels. Returns false when the extension has no caret to
+/// report (the launcher then leaves the IME position alone).
+pub type ExtensionCaretFn = unsafe fn(*mut std::ffi::c_void, &mut App, *mut [f32; 4]) -> bool;
+
+fn extension_caret_fn(extension: &LoadedExtension) -> Option<ExtensionCaretFn> {
+    // SAFETY: same contract as `extension_input_fn`.
+    unsafe {
+        extension
+            ._lib
+            .get::<ExtensionCaretFn>(b"kite_extension_caret_v1\0")
+            .ok()
+            .map(|symbol| *symbol)
+    }
+}
+
+/// Create the host view for an extension command, together with its optional
+/// input and caret entry points.
 pub fn open_extension_view(
     cx: &mut App,
     extensions: &[LoadedExtension],
@@ -235,13 +355,22 @@ pub fn open_extension_view(
     command_index: usize,
     args: &str,
     on_close: impl Fn(&mut App) + 'static,
-) -> Option<Entity<HostView>> {
+) -> Option<(
+    Entity<HostView>,
+    Option<ExtensionInputFn>,
+    Option<ExtensionCaretFn>,
+)> {
     let extension = extensions.get(extension_index)?;
-    Some(HostView::open(
+    let view = HostView::open(
         cx,
         extension.descriptor,
         command_index,
         args,
         on_close,
+    );
+    Some((
+        view,
+        extension_input_fn(extension),
+        extension_caret_fn(extension),
     ))
 }

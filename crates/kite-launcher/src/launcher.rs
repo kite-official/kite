@@ -5,11 +5,13 @@ use crate::actions;
 use crate::detached::{DetachedExtension, DetachedMeta};
 use crate::hitkit;
 use crate::icons::AppIcons;
-use crate::input_element::InputElement;
+use crate::input_element::{self, ExtensionInputElement, InputElement, MarketSearchElement};
+use crate::market;
 use crate::plugins::{self, LoadedExtension};
 use crate::settings::{self, AppSettings};
 use crate::theme;
 use crate::tray::{TrayCommand, TrayIcon};
+use crate::update;
 use kite_core::indexer;
 use kite_core::search::{Action, Category, SearchItem};
 use kite_core::settings_data;
@@ -25,8 +27,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Window geometry (logical pixels). The card fills the whole window: the
 // window itself is transparent only outside the rounded corners, so there is
@@ -47,58 +50,16 @@ enum ToggleKind {
 }
 
 // ---------------------------------------------------------------------------
-// Filters
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    All,
-    App,
-    Tool,
-    Setting,
-    Extension,
-}
-
-impl Filter {
-    const ALL: [Filter; 5] = [Filter::All, Filter::App, Filter::Tool, Filter::Setting, Filter::Extension];
-
-    fn label(self) -> &'static str {
-        match self {
-            Filter::All => "全部",
-            Filter::App => "应用",
-            Filter::Tool => "工具",
-            Filter::Setting => "设置",
-            Filter::Extension => "扩展",
-        }
-    }
-
-    fn matches(self, category: Category) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::App => category == Category::App,
-            Filter::Tool => category == Category::Tool,
-            Filter::Setting => category == Category::Setting,
-            Filter::Extension => category == Category::Extension,
-        }
-    }
-
-    fn next(self) -> Self {
-        let index = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ALL[(index + 1) % Self::ALL.len()]
-    }
-
-    fn prev(self) -> Self {
-        let index = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Active extension state
 // ---------------------------------------------------------------------------
 
 struct ActiveExtension {
     view: Entity<HostView>,
+    /// Optional `kite_extension_input_v1` entry point exported by the DLL.
+    input: Option<plugins::ExtensionInputFn>,
+    /// Optional `kite_extension_caret_v1` entry point used to place the IME
+    /// candidate window next to the extension's caret.
+    caret: Option<plugins::ExtensionCaretFn>,
     name: String,
     icon: String,
     accent: u32,
@@ -108,8 +69,133 @@ struct ActiveExtension {
 }
 
 // ---------------------------------------------------------------------------
+// Result context menu (right click)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct ContextMenuState {
+    index: usize,
+    position: Point<kite_sdk::gpui::Pixels>,
+}
+
+#[derive(Clone, Copy)]
+enum ContextAction {
+    Reveal,
+    RunAsAdmin,
+}
+
+fn supports_context_menu(action: &Action) -> bool {
+    matches!(action, Action::LaunchShortcut(_) | Action::Spawn { .. })
+}
+
+// ---------------------------------------------------------------------------
+// GitHub extension marketplace state
+// ---------------------------------------------------------------------------
+
+struct MarketState {
+    sort: market::MarketSort,
+    /// Free-text filter appended to the `topic:kite-ext` qualifier.
+    query: String,
+    /// A fresh search (first page) is in flight.
+    loading: bool,
+    /// The next page is being requested while scrolling.
+    loading_more: bool,
+    loaded: bool,
+    error: Option<String>,
+    repos: Vec<market::Repo>,
+    /// Total matches reported by GitHub for the current query.
+    total_count: u64,
+    /// Highest page number already folded into `repos` (0 before the first page).
+    page: u32,
+    has_more: bool,
+    /// Repository currently being downloaded/installed.
+    busy_repo: Option<String>,
+}
+
+impl Default for MarketState {
+    fn default() -> Self {
+        Self {
+            sort: market::MarketSort::Stars,
+            query: String::new(),
+            loading: false,
+            loading_more: false,
+            loaded: false,
+            error: None,
+            repos: Vec::new(),
+            total_count: 0,
+            page: 0,
+            has_more: false,
+            busy_repo: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Extensions,
+}
+
+// ---------------------------------------------------------------------------
+// Update check state (设置 → 关于)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct UpdateState {
+    /// A check request is in flight.
+    checking: bool,
+    /// At least one check finished (successfully or not).
+    checked: bool,
+    /// A newer release was found.
+    available: Option<update::UpdateInfo>,
+    error: Option<String>,
+    /// The setup executable is being downloaded.
+    downloading: bool,
+    /// The setup was started; the launcher is about to quit.
+    installing: bool,
+}
+
+// ---------------------------------------------------------------------------
 // Launcher entity
 // ---------------------------------------------------------------------------
+
+/// Convert a UTF-16 offset inside `text` to a UTF-8 byte offset.
+fn utf16_to_byte_offset(text: &str, utf16: usize) -> usize {
+    let mut count = 0usize;
+    for (index, ch) in text.char_indices() {
+        if count >= utf16 {
+            return index;
+        }
+        count += ch.len_utf16();
+    }
+    text.len()
+}
+
+/// Measure the caret x offset of `index` inside `text` by shaping it with the
+/// window's current text style (used when the cached layout is stale).
+fn caret_x_for_text(
+    text: &str,
+    index: usize,
+    font_size: kite_sdk::gpui::Pixels,
+    window: &mut Window,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let style = window.text_style();
+    let run = kite_sdk::gpui::TextRun {
+        len: text.len(),
+        font: style.font(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_string().into(), font_size, &[run], None);
+    line.x_for_index(index.min(text.len())).as_f32()
+}
 
 pub struct Launcher {
     // Declared first so a running plugin is dropped before its DLL library.
@@ -125,20 +211,31 @@ pub struct Launcher {
     pub(crate) is_selecting: bool,
     pub(crate) last_layout: Option<ShapedLine>,
     pub(crate) last_bounds: Option<Bounds<kite_sdk::gpui::Pixels>>,
+    /// IME composition range inside `market.query` (settings → Extensions).
+    pub(crate) market_marked_range: Option<Range<usize>>,
+    /// Bounds of the marketplace search field, for IME candidate placement.
+    pub(crate) market_last_bounds: Option<Bounds<kite_sdk::gpui::Pixels>>,
 
     // --- Search state ---
     all_items: Vec<SearchItem>,
     app_count: usize,
     results: Vec<SearchItem>,
-    total_matches: usize,
     cursor: usize,
-    filter: Filter,
+    context_menu: Option<ContextMenuState>,
     usage: UsageStore,
-    query_ms: f32,
     scroll_handle: ScrollHandle,
 
     // --- Extensions & runtime ---
     extensions: Vec<LoadedExtension>,
+    /// Modules unloaded from the active list (uninstalled / reloaded) whose
+    /// libraries stay mapped for this process so views/descriptors remain
+    /// valid until exit.
+    retired_extensions: Vec<LoadedExtension>,
+    market: MarketState,
+    /// Monotonic token shared with in-flight market requests so stale results
+    /// (older query / sort / page) are dropped.
+    market_generation: Arc<AtomicU64>,
+    update: UpdateState,
     suppressed_trigger: Option<String>,
     hotkey_error: Option<String>,
     extension_errors: Vec<String>,
@@ -153,7 +250,10 @@ pub struct Launcher {
     app_icons: AppIcons,
     settings: AppSettings,
     settings_open: bool,
+    settings_tab: SettingsTab,
     settings_scroll: ScrollHandle,
+    /// Whether keystrokes are routed to the marketplace search box.
+    market_search_focused: bool,
     tray_error: Option<String>,
     _tray: Option<TrayIcon>,
     _window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
@@ -161,6 +261,7 @@ pub struct Launcher {
     _hotkey_task: Task<()>,
     _tray_task: Task<()>,
     _uwp_task: Option<Task<()>>,
+    _update_task: Option<Task<()>>,
 }
 
 impl Launcher {
@@ -176,8 +277,12 @@ impl Launcher {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        // 1. Extensions (native GPUI DLLs).
-        let (extensions, extension_errors) = plugins::load_extensions();
+        // 1. Settings + extensions (native GPUI DLLs). Pending file operations
+        // from the previous session (uninstall / update of locked DLLs) run
+        // before any extension is mapped.
+        let mut settings = AppSettings::load();
+        plugins::process_pending_ops(&mut settings);
+        let (extensions, extension_errors) = plugins::load_extensions(&settings.disabled_extensions, &[]);
         for error in &extension_errors {
             eprintln!("[kite] 扩展加载失败: {error}");
         }
@@ -192,12 +297,13 @@ impl Launcher {
         // 3. Assemble the search index: apps, extensions, tools, settings, commands.
         let mut all_items = apps;
         for (index, extension) in extensions.iter().enumerate() {
-            all_items.extend(extension.search_items(index));
+            if extension.enabled {
+                all_items.extend(extension.search_items(index));
+            }
         }
         all_items.extend(settings_data::system_tools());
         all_items.extend(settings_data::settings_pages());
         all_items.extend(settings_data::builtin_commands());
-        let item_count = all_items.len();
 
         // 4. Global hotkey → UI channel.
         let slot_for_hotkey = window_slot.clone();
@@ -265,6 +371,41 @@ impl Launcher {
             None
         };
 
+        // 6. Silent update check against the GitHub releases of kite-official/kite
+        // (skipped for automated test runs so they never touch the network).
+        let update_task = if std::env::var_os("KITE_TEST_MODE").is_some() {
+            None
+        } else {
+            let slot_for_update = window_slot.clone();
+            let (tx, rx) = async_channel::unbounded::<Result<update::CheckOutcome, String>>();
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(update::check());
+            });
+            Some(cx.spawn(async move |cx| {
+                let Ok(result) = rx.recv().await else {
+                    return;
+                };
+                for _ in 0..30 {
+                    let handle = slot_for_update
+                        .borrow()
+                        .clone()
+                        .and_then(|handle| handle.downcast::<Launcher>());
+                    if let Some(handle) = handle {
+                        let result = result.clone();
+                        if handle
+                            .update(cx, |launcher, _window, cx| {
+                                launcher.apply_update_check(result, cx)
+                            })
+                            .is_ok()
+                        {
+                            break;
+                        }
+                    }
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                }
+            }))
+        };
+
         let mut launcher = Self {
             active_extension: None,
             focus_handle,
@@ -276,16 +417,20 @@ impl Launcher {
             is_selecting: false,
             last_layout: None,
             last_bounds: None,
+            market_marked_range: None,
+            market_last_bounds: None,
             all_items,
             app_count,
             results: Vec::new(),
-            total_matches: item_count,
             cursor: 0,
-            filter: Filter::All,
+            context_menu: None,
             usage: UsageStore::load(),
-            query_ms: 0.0,
             scroll_handle: ScrollHandle::new(),
             extensions,
+            retired_extensions: Vec::new(),
+            market: MarketState::default(),
+            market_generation: Arc::new(AtomicU64::new(0)),
+            update: UpdateState::default(),
             suppressed_trigger: None,
             hotkey_error,
             extension_errors,
@@ -296,9 +441,11 @@ impl Launcher {
             start_hidden,
             notice: None,
             app_icons: AppIcons::new(),
-            settings: AppSettings::load(),
+            settings,
             settings_open: false,
+            settings_tab: SettingsTab::General,
             settings_scroll: ScrollHandle::new(),
+            market_search_focused: false,
             tray_error,
             _tray: tray_icon,
             _window_slot: window_slot,
@@ -306,6 +453,7 @@ impl Launcher {
             _hotkey_task: hotkey_task,
             _tray_task: tray_task,
             _uwp_task: uwp_task,
+            _update_task: update_task,
         };
         launcher.recompute();
         launcher
@@ -315,16 +463,7 @@ impl Launcher {
     // Index / search maintenance
     // -----------------------------------------------------------------------
 
-    fn suggested_items(&self, filter: Filter) -> Vec<SearchItem> {
-        if filter != Filter::All {
-            return self
-                .all_items
-                .iter()
-                .filter(|item| filter.matches(item.category))
-                .take(10)
-                .cloned()
-                .collect();
-        }
+    fn suggested_items(&self) -> Vec<SearchItem> {
         let mut out = Vec::new();
         out.extend(self.all_items[..self.app_count].iter().take(5).cloned());
         out.extend(
@@ -354,28 +493,20 @@ impl Launcher {
     }
 
     fn recompute(&mut self) {
-        let started = Instant::now();
         let query = self.content.trim().to_string();
         let mut candidates: Vec<SearchItem> = Vec::new();
-        let mut total_matches;
 
         if query.is_empty() {
             if self.usage.has_history() {
                 candidates = rank(&self.all_items, "", &self.usage)
                     .into_iter()
                     .map(|index| &self.all_items[index])
-                    .filter(|item| self.filter.matches(item.category))
                     .take(9)
                     .cloned()
                     .collect();
             } else {
-                candidates = self.suggested_items(self.filter);
+                candidates = self.suggested_items();
             }
-            total_matches = self
-                .all_items
-                .iter()
-                .filter(|item| self.filter.matches(item.category))
-                .count();
         } else {
             // Inline calculator result first.
             if let Some(value) = kite_core::calc::evaluate(&query) {
@@ -396,23 +527,14 @@ impl Launcher {
                     .into_iter()
                     .map(|index| self.all_items[index].clone()),
             );
-            total_matches = 0;
         }
 
-        let mut filtered: Vec<SearchItem> = candidates
-            .into_iter()
-            .filter(|item| self.filter.matches(item.category))
-            .collect();
-        if !query.is_empty() {
-            total_matches = filtered.len();
-        }
+        let mut filtered: Vec<SearchItem> = candidates;
         filtered.truncate(MAX_RESULTS);
         self.results = filtered;
-        self.total_matches = total_matches;
         if self.cursor >= self.results.len() {
             self.cursor = self.results.len().saturating_sub(1);
         }
-        self.query_ms = started.elapsed().as_secs_f32() * 1000.0;
         self.scroll_handle.scroll_to_item(0);
     }
 
@@ -453,14 +575,403 @@ impl Launcher {
         None
     }
 
-    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        if self.active_extension.is_some() || self.filter == filter {
+    // -----------------------------------------------------------------------
+    // Extension management (enable / disable / uninstall / install)
+    // -----------------------------------------------------------------------
+
+    /// Rebuild the search index after extensions changed (apps are kept as-is).
+    fn rebuild_index(&mut self) {
+        let mut all_items: Vec<SearchItem> = self.all_items[..self.app_count].to_vec();
+        for (index, extension) in self.extensions.iter().enumerate() {
+            if extension.enabled {
+                all_items.extend(extension.search_items(index));
+            }
+        }
+        all_items.extend(settings_data::system_tools());
+        all_items.extend(settings_data::settings_pages());
+        all_items.extend(settings_data::builtin_commands());
+        self.all_items = all_items;
+        self.recompute();
+    }
+
+    /// Re-scan extension folders and reload all active extensions. Previously
+    /// loaded modules are retired instead of unloaded so descriptors already
+    /// handed to views remain valid for the rest of the process lifetime.
+    fn reload_extensions(&mut self, cx: &mut Context<Self>) {
+        self.close_extension_state(false);
+        let old = std::mem::take(&mut self.extensions);
+        self.retired_extensions.extend(old);
+        let skip: Vec<std::path::PathBuf> = self
+            .settings
+            .pending_delete
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let (extensions, errors) = plugins::load_extensions(&self.settings.disabled_extensions, &skip);
+        for error in &errors {
+            eprintln!("[kite] 扩展加载失败: {error}");
+        }
+        self.extensions = extensions;
+        self.extension_errors = errors;
+        self.rebuild_index();
+        cx.notify();
+    }
+
+    fn toggle_extension(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        let Some(extension) = self
+            .extensions
+            .iter_mut()
+            .find(|item| item.descriptor.id() == extension_id)
+        else {
+            return;
+        };
+        let name = extension.descriptor.name().to_string();
+        extension.enabled = !extension.enabled;
+        let enabled = extension.enabled;
+        if enabled {
+            self.settings.disabled_extensions.retain(|id| id != &extension_id);
+        } else if !self.settings.disabled_extensions.contains(&extension_id) {
+            self.settings.disabled_extensions.push(extension_id);
+        }
+        self.settings.save();
+        self.rebuild_index();
+        self.notice = Some(if enabled {
+            format!("已启用 {name}")
+        } else {
+            format!("已禁用 {name}")
+        });
+        cx.notify();
+    }
+
+    fn uninstall_extension(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        let Some(position) = self
+            .extensions
+            .iter()
+            .position(|item| item.descriptor.id() == extension_id)
+        else {
+            return;
+        };
+        let extension = self.extensions.remove(position);
+        let name = extension.descriptor.name().to_string();
+        let path = extension.path.clone();
+        // Keep the library mapped until exit so any view still referencing the
+        // descriptor cannot crash on a freed DLL.
+        self.retired_extensions.push(extension);
+
+        self.settings.disabled_extensions.retain(|id| id != &extension_id);
+        let removed_now = match std::fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        };
+        let path_text = path.to_string_lossy().to_string();
+        if !removed_now && !self.settings.pending_delete.contains(&path_text) {
+            self.settings.pending_delete.push(path_text.clone());
+        }
+        // Drop any staged update targeting the file we just uninstalled.
+        self.settings.pending_replace.retain(|item| {
+            if item.to.eq_ignore_ascii_case(&path_text) {
+                let _ = std::fs::remove_file(&item.from);
+                false
+            } else {
+                true
+            }
+        });
+        self.settings.save();
+        self.reload_extensions(cx);
+        self.notice = Some(if removed_now {
+            format!("已卸载 {name}")
+        } else {
+            format!("已卸载 {name}，残留文件将在下次启动时清理")
+        });
+        cx.notify();
+    }
+
+    fn finish_install(&mut self, outcome: market::InstallOutcome, cx: &mut Context<Self>) {
+        let deferred_count = outcome.deferred.len();
+        for (from, to) in &outcome.deferred {
+            if !self.settings.pending_replace.iter().any(|item| item.from == *from) {
+                self.settings.pending_replace.push(settings::PendingReplace {
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+        }
+        if deferred_count > 0 {
+            self.settings.save();
+        }
+        self.reload_extensions(cx);
+        // Re-installing an extension that was previously disabled should make
+        // it available again.
+        let mut enabled_any = false;
+        for extension in self.extensions.iter_mut() {
+            let file_name = extension
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let installed = outcome
+                .installed_files
+                .iter()
+                .any(|file| file.eq_ignore_ascii_case(file_name));
+            if installed && !extension.enabled {
+                extension.enabled = true;
+                let id = extension.descriptor.id().to_string();
+                self.settings.disabled_extensions.retain(|item| item != &id);
+                enabled_any = true;
+            }
+        }
+        if enabled_any {
+            self.settings.save();
+            self.rebuild_index();
+        }
+        let name = outcome.repo.rsplit('/').next().unwrap_or(&outcome.repo);
+        self.notice = Some(if outcome.installed_files.is_empty() && deferred_count > 0 {
+            format!("已下载 {name} {}，将在下次启动时替换旧版本", outcome.tag)
+        } else if deferred_count > 0 {
+            format!("已安装 {name} {}，部分文件将在下次启动时生效", outcome.tag)
+        } else {
+            format!("已安装 {name} {}", outcome.tag)
+        });
+        cx.notify();
+    }
+
+    fn install_repo(&mut self, repo_full_name: String, cx: &mut Context<Self>) {
+        if self.market.busy_repo.is_some() {
             return;
         }
-        self.filter = filter;
-        self.cursor = 0;
-        self.recompute();
+        self.market.busy_repo = Some(repo_full_name.clone());
+        self.notice = Some(format!("正在下载 {repo_full_name}…"));
         cx.notify();
+        let (tx, rx) = async_channel::unbounded();
+        let repo = repo_full_name;
+        std::thread::spawn(move || {
+            let result = market::install_from_release(&repo);
+            let _ = tx.send_blocking(result);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.market.busy_repo = None;
+                match result {
+                    Ok(outcome) => launcher.finish_install(outcome, cx),
+                    Err(error) => {
+                        launcher.notice = Some(format!("安装失败：{error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Start a fresh marketplace search (page 1) for the current query + sort.
+    /// A non-zero `debounce_ms` waits before hitting the network so fast typing
+    /// does not burn through GitHub's unauthenticated search rate limit.
+    fn start_market_search(&mut self, cx: &mut Context<Self>, debounce_ms: u64) {
+        let generation = self.market_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation_arc = self.market_generation.clone();
+        let sort = self.market.sort;
+        let query = self.market.query.clone();
+        self.market.loading = true;
+        self.market.loading_more = false;
+        self.market.error = None;
+        self.market.loaded = false;
+        self.market.page = 0;
+        self.market.has_more = false;
+        self.market.total_count = 0;
+        self.market.repos.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(debounce_ms))
+                    .await;
+                // Superseded by newer keystrokes: skip the network call entirely.
+                if generation_arc.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+            }
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::spawn(move || {
+                let result = market::search_repositories(sort, &query, 1);
+                let _ = tx.send_blocking(result);
+            });
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |launcher, cx| {
+                if launcher.market_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                launcher.market.loading = false;
+                match result {
+                    Ok(page) => {
+                        launcher.market.repos = page.repos;
+                        launcher.market.total_count = page.total_count;
+                        launcher.market.page = 1;
+                        launcher.market.has_more = page.has_more;
+                        launcher.market.loaded = true;
+                    }
+                    Err(error) => {
+                        launcher.market.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_market(&mut self, cx: &mut Context<Self>) {
+        self.start_market_search(cx, 0);
+    }
+
+    pub(crate) fn market_query(&self) -> &str {
+        &self.market.query
+    }
+
+    pub(crate) fn market_search_is_focused(&self) -> bool {
+        self.market_search_focused
+    }
+
+    pub(crate) fn focus_market_search(&mut self, cx: &mut Context<Self>) {
+        if !self.market_search_focused {
+            self.market_search_focused = true;
+            cx.notify();
+        }
+    }
+
+    /// Type into the marketplace search box. `mark` is true for IME preedit
+    /// updates, which replace the previous composition range instead of being
+    /// appended (otherwise every pinyin update would be duplicated).
+    fn replace_market_query(&mut self, new_text: &str, mark: bool, cx: &mut Context<Self>) {
+        let sanitized = new_text.replace(['\n', '\r', '\t'], " ");
+        let current = self.market.query.clone();
+        let (mut start, mut end) = match self.market_marked_range.clone() {
+            Some(range) => (range.start.min(current.len()), range.end.min(current.len())),
+            None => (current.len(), current.len()),
+        };
+        while start > 0 && !current.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end > start && !current.is_char_boundary(end) {
+            end -= 1;
+        }
+        end = end.max(start);
+        let mut query = String::with_capacity(current.len() + sanitized.len());
+        query.push_str(&current[..start]);
+        query.push_str(&sanitized);
+        query.push_str(&current[end..]);
+        if query.chars().count() > 60 {
+            query = query.chars().take(60).collect();
+        }
+        self.market_marked_range = if mark && !sanitized.is_empty() {
+            Some(start..start + sanitized.len())
+        } else {
+            None
+        };
+        self.set_market_query(query, cx);
+    }
+
+    fn set_market_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.market.query == query {
+            return;
+        }
+        self.market.query = query;
+        self.settings_scroll.scroll_to_item(0);
+        self.start_market_search(cx, 420);
+    }
+
+    fn set_market_sort(&mut self, sort: market::MarketSort, cx: &mut Context<Self>) {
+        if self.market.sort == sort && self.market.loaded && !self.market.loading {
+            return;
+        }
+        self.market.sort = sort;
+        self.settings_scroll.scroll_to_item(0);
+        self.start_market_search(cx, 0);
+    }
+
+    /// Request the next page of results (infinite scroll).
+    fn load_more_market(&mut self, cx: &mut Context<Self>) {
+        if self.market.loading
+            || self.market.loading_more
+            || !self.market.has_more
+            || self.market.page == 0
+        {
+            return;
+        }
+        let generation = self.market_generation.load(Ordering::SeqCst);
+        let sort = self.market.sort;
+        let query = self.market.query.clone();
+        let next_page = self.market.page + 1;
+        self.market.loading_more = true;
+        self.market.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::spawn(move || {
+                let result = market::search_repositories(sort, &query, next_page);
+                let _ = tx.send_blocking(result);
+            });
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |launcher, cx| {
+                if launcher.market_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                launcher.market.loading_more = false;
+                match result {
+                    Ok(page) => {
+                        for repo in page.repos {
+                            let duplicate = launcher
+                                .market
+                                .repos
+                                .iter()
+                                .any(|existing| existing.full_name.eq_ignore_ascii_case(&repo.full_name));
+                            if !duplicate {
+                                launcher.market.repos.push(repo);
+                            }
+                        }
+                        launcher.market.page = next_page;
+                        launcher.market.total_count = page.total_count;
+                        launcher.market.has_more = page.has_more;
+                    }
+                    Err(error) => {
+                        launcher.market.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.settings_tab == tab {
+            return;
+        }
+        self.settings_tab = tab;
+        self.settings_scroll.scroll_to_item(0);
+        self.market_search_focused = tab == SettingsTab::Extensions;
+        if tab == SettingsTab::Extensions && !self.market.loaded && !self.market.loading {
+            self.refresh_market(cx);
+        }
+        cx.notify();
+    }
+
+    fn repo_installed(&self, repo: &market::Repo) -> bool {
+        let expected = market::expected_dll_name(repo);
+        self.extensions.iter().any(|extension| {
+            extension
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(&expected))
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -488,6 +999,9 @@ impl Launcher {
         let Some(extension) = self.extensions.get(ext_index) else {
             return;
         };
+        if !extension.enabled {
+            return;
+        }
         let extension_name = extension.descriptor.name().to_string();
         let extension_id = extension.descriptor.id().to_string();
         let Some(command) = extension.commands.get(command_index) else {
@@ -511,7 +1025,7 @@ impl Launcher {
                 }
             },
         );
-        let Some(view) = view else {
+        let Some((view, input, caret)) = view else {
             self.notice = Some(format!("无法打开扩展：{extension_name}"));
             cx.notify();
             return;
@@ -520,6 +1034,8 @@ impl Launcher {
         self.usage.record(&item_id);
         self.active_extension = Some(ActiveExtension {
             view,
+            input,
+            caret,
             name: extension_name,
             icon: command_icon,
             accent: command_accent,
@@ -529,7 +1045,48 @@ impl Launcher {
         self.suppressed_trigger = None;
         self.notice = None;
         self.size_dirty = true;
+        self.refocus_requested = true;
         cx.notify();
+    }
+
+    /// Forward a key/text event to the active extension DLL (when it exports
+    /// `kite_extension_input_v1`). Returns false when no extension is open.
+    fn forward_extension_input(&mut self, kind: u32, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(active) = self.active_extension.as_ref() else {
+            return false;
+        };
+        let Some(input) = active.input else {
+            return true;
+        };
+        let view = active.view.clone();
+        let instance = view.read(cx).instance_ptr();
+        if instance.is_null() {
+            return true;
+        }
+        // SAFETY: `instance` belongs to the loaded extension DLL and `input`
+        // is its own exported entry point; the extension only borrows `text`
+        // for the duration of the call.
+        unsafe {
+            input(instance, kind, text.as_ptr(), text.len(), cx);
+        }
+        true
+    }
+
+    /// Ask the active extension where its caret is (window logical pixels),
+    /// so the IME candidate window can be placed next to it.
+    fn extension_caret_bounds(&self, cx: &mut Context<Self>) -> Option<[f32; 4]> {
+        let active = self.active_extension.as_ref()?;
+        let caret = active.caret?;
+        let view = active.view.clone();
+        let instance = view.read(cx).instance_ptr();
+        if instance.is_null() {
+            return None;
+        }
+        let mut out = [0f32; 4];
+        // SAFETY: `instance` belongs to the loaded extension DLL and `caret`
+        // is its own exported entry point; `out` is a valid 4-float buffer.
+        let ok = unsafe { caret(instance, cx, &mut out) };
+        ok.then_some(out)
     }
 
     /// Called by the extension itself through `ExtensionHost::close`.
@@ -669,6 +1226,7 @@ impl Launcher {
     }
 
     fn refresh_after_edit(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
         let trimmed = self.content.trim().to_lowercase();
 
         // Close the active extension when the query stops starting with its trigger.
@@ -706,7 +1264,6 @@ impl Launcher {
         self.close_extension_state(false);
         self.suppressed_trigger = None;
         self.notice = None;
-        self.filter = Filter::All;
         self.cursor = 0;
         window.notify_text_input_changed(&self.focus_handle);
         self.refocus_requested = true;
@@ -727,10 +1284,12 @@ impl Launcher {
         self.is_selecting = false;
         self.last_layout = None;
         self.last_bounds = None;
-        self.filter = Filter::All;
         self.suppressed_trigger = None;
         self.notice = None;
+        self.context_menu = None;
         self.settings_open = false;
+        self.settings_tab = SettingsTab::General;
+        self.market_search_focused = false;
         self.cursor = 0;
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -739,6 +1298,7 @@ impl Launcher {
         if self.hidden {
             return;
         }
+        self.context_menu = None;
         self.hidden = true;
         self.reset_session(window);
         self.size_dirty = true;
@@ -782,6 +1342,7 @@ impl Launcher {
     // -----------------------------------------------------------------------
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
         if self.settings_open {
             return;
         }
@@ -793,7 +1354,12 @@ impl Launcher {
         self.is_selecting = false;
         self.notice = None;
         self.settings_open = true;
+        self.settings_tab = SettingsTab::General;
+        self.market_search_focused = false;
         self.size_dirty = true;
+        if !self.market.loaded && !self.market.loading {
+            self.refresh_market(cx);
+        }
         cx.notify();
     }
 
@@ -802,6 +1368,7 @@ impl Launcher {
             return;
         }
         self.settings_open = false;
+        self.market_search_focused = false;
         self.notice = None;
         self.size_dirty = true;
         self.refocus_requested = true;
@@ -840,6 +1407,102 @@ impl Launcher {
             }
         }
         cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Update check (设置 → 关于)
+    // -----------------------------------------------------------------------
+
+    fn apply_update_check(
+        &mut self,
+        result: Result<update::CheckOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.update.checking = false;
+        self.update.checked = true;
+        match result {
+            Ok(update::CheckOutcome::UpToDate) => {
+                self.update.available = None;
+                self.update.error = None;
+            }
+            Ok(update::CheckOutcome::Available(info)) => {
+                self.update.available = Some(info);
+                self.update.error = None;
+            }
+            Err(error) => {
+                self.update.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Manual "检查更新" button in the settings page.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update.checking || self.update.downloading || self.update.installing {
+            return;
+        }
+        self.update.checking = true;
+        self.update.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::unbounded::<Result<update::CheckOutcome, String>>();
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(update::check());
+            });
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |launcher, cx| launcher.apply_update_check(result, cx));
+        })
+        .detach();
+    }
+
+    /// Download the setup of the available release, start it and quit so Inno
+    /// Setup can replace the running executable.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.update.available.clone() else {
+            return;
+        };
+        if self.update.downloading || self.update.installing {
+            return;
+        }
+        self.update.downloading = true;
+        self.update.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::unbounded::<Result<(), String>>();
+            std::thread::spawn(move || {
+                let result =
+                    update::download_setup(&info).and_then(|path| update::run_installer(&path));
+                let _ = tx.send_blocking(result);
+            });
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            match result {
+                Ok(()) => {
+                    let _ = this.update(cx, |launcher, cx| {
+                        launcher.update.downloading = false;
+                        launcher.update.installing = true;
+                        launcher.notice = Some("安装程序已启动，Kite 即将重启…".to_string());
+                        cx.notify();
+                    });
+                    // Give the installer a moment before releasing the executable.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let _ = this.update(cx, |_launcher, cx| cx.quit());
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |launcher, cx| {
+                        launcher.update.downloading = false;
+                        launcher.update.error = Some(error);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     // -----------------------------------------------------------------------
@@ -946,7 +1609,8 @@ impl Launcher {
                 let mut terms = command.keywords.clone();
                 terms.push(keyword.clone());
 
-                let entered = self.content.trim().to_lowercase();
+                let raw = self.content.trim();
+                let entered = raw.to_lowercase();
                 let typed_trigger = terms.iter().find(|term| {
                     entered == **term
                         || entered
@@ -954,10 +1618,14 @@ impl Launcher {
                             .is_some_and(|rest| rest.starts_with(' '))
                 });
                 let (trigger, args) = if let Some(term) = typed_trigger {
-                    let args = entered
-                        .strip_prefix(term.as_str())
-                        .map(|rest| rest.trim().to_string())
-                        .unwrap_or_default();
+                    // Keep the original casing of the typed arguments (base64,
+                    // case-sensitive inputs, …) instead of the lowercased query.
+                    let args = raw
+                        .get(term.len()..)
+                        .filter(|rest| rest.starts_with(char::is_whitespace))
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
                     (term.clone(), args)
                 } else {
                     // Opened from a search result whose text was only a prefix:
@@ -995,6 +1663,14 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_UP, "", cx);
+            return;
+        }
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.active_extension.is_some() || self.results.is_empty() {
             return;
         }
@@ -1011,6 +1687,14 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_DOWN, "", cx);
+            return;
+        }
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.active_extension.is_some() || self.results.is_empty() {
             return;
         }
@@ -1020,13 +1704,25 @@ impl Launcher {
     }
 
     fn on_activate(&mut self, _: &actions::Activate, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.active_extension.is_some() {
+        if self.settings_open {
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_ENTER, "", cx);
+            return;
+        }
+        if self.context_menu.take().is_some() {
+            cx.notify();
             return;
         }
         self.activate_index(self.cursor, window, cx);
     }
 
     fn on_dismiss(&mut self, _: &actions::Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.settings_open {
             self.close_settings(cx);
             return;
@@ -1037,24 +1733,32 @@ impl Launcher {
         self.hide(window, cx);
     }
 
-    fn on_filter_next(&mut self, _: &actions::FilterNext, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.active_extension.is_some() {
-            return;
-        }
-        let next = self.filter.next();
-        self.set_filter(next, cx);
-    }
-
-    fn on_filter_prev(&mut self, _: &actions::FilterPrev, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.active_extension.is_some() {
-            return;
-        }
-        let prev = self.filter.prev();
-        self.set_filter(prev, cx);
-    }
-
     fn on_backspace(&mut self, _: &actions::Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
+                if let Some(range) = self.market_marked_range.take() {
+                    let current = self.market.query.clone();
+                    let start = range.start.min(current.len());
+                    let end = range.end.min(current.len()).max(start);
+                    let mut query = String::new();
+                    query.push_str(&current[..start]);
+                    query.push_str(&current[end..]);
+                    self.set_market_query(query, cx);
+                } else {
+                    let mut query = self.market.query.clone();
+                    if query.pop().is_some() {
+                        self.set_market_query(query, cx);
+                    }
+                }
+            }
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_BACKSPACE, "", cx);
+            return;
+        }
+        if self.context_menu.take().is_some() {
+            cx.notify();
             return;
         }
         if self.selected_range.is_empty() {
@@ -1072,6 +1776,10 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_DELETE, "", cx);
+            return;
+        }
         if self.selected_range.is_empty() {
             let next = self.next_boundary(self.cursor_offset());
             if next == self.cursor_offset() {
@@ -1087,6 +1795,10 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_LEFT, "", cx);
+            return;
+        }
         if self.selected_range.is_empty() {
             let offset = self.previous_boundary(self.cursor_offset());
             self.move_to(offset, window, cx);
@@ -1098,6 +1810,10 @@ impl Launcher {
 
     fn on_right(&mut self, _: &actions::Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_RIGHT, "", cx);
             return;
         }
         if self.selected_range.is_empty() {
@@ -1113,6 +1829,10 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_SELECT_LEFT, "", cx);
+            return;
+        }
         let offset = self.previous_boundary(self.cursor_offset());
         self.select_to(offset, window, cx);
     }
@@ -1121,12 +1841,20 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_SELECT_RIGHT, "", cx);
+            return;
+        }
         let offset = self.next_boundary(self.cursor_offset());
         self.select_to(offset, window, cx);
     }
 
     fn on_select_all(&mut self, _: &actions::SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_SELECT_ALL, "", cx);
             return;
         }
         self.selected_range = 0..self.content.len();
@@ -1139,11 +1867,19 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_HOME, "", cx);
+            return;
+        }
         self.move_to(0, window, cx);
     }
 
     fn on_end(&mut self, _: &actions::End, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_END, "", cx);
             return;
         }
         let end = self.content.len();
@@ -1152,6 +1888,15 @@ impl Launcher {
 
     fn on_paste(&mut self, _: &actions::Paste, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace_market_query(&text, false, cx);
+                }
+            }
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_PASTE, "", cx);
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1162,6 +1907,10 @@ impl Launcher {
 
     fn on_copy(&mut self, _: &actions::Copy, _window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
+            return;
+        }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_COPY, "", cx);
             return;
         }
         if !self.selected_range.is_empty() {
@@ -1175,6 +1924,10 @@ impl Launcher {
         if self.settings_open {
             return;
         }
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_CUT, "", cx);
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -1186,169 +1939,6 @@ impl Launcher {
     // -----------------------------------------------------------------------
     // Rendering
     // -----------------------------------------------------------------------
-
-    fn render_top_bar(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let tagline = if self.settings_open {
-            "设置".to_string()
-        } else {
-            match &self.active_extension {
-                Some(active) => format!("扩展 · {}", active.name),
-                None => "随手一唤，即刻抵达".to_string(),
-            }
-        };
-        let settings_open = self.settings_open;
-        let hotkey_warning = self.hotkey_error.clone().map(|error| {
-            div()
-                .h(px(22.))
-                .px(px(8.))
-                .mr(px(2.))
-                .rounded(px(6.))
-                .bg(theme::tint(theme::WARN, 0x1C))
-                .border_1()
-                .border_color(theme::tint(theme::WARN, 0x40))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(10.5))
-                .text_color(rgb(theme::WARN))
-                .child(error)
-                .into_any_element()
-        });
-
-        div()
-            .h(px(42.))
-            .w_full()
-            .flex_none()
-            .px(px(18.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .id("brand-drag")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
-                            hitkit::start_drag(window);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .rounded(px(7.))
-                            .bg(theme::accent_gradient())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(svg().path("icons/kite.svg").size(px(13.)).text_color(theme::white(0xF5))),
-                    )
-                    .child(
-                        div()
-                            .font_family("Segoe UI")
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme::text())
-                            .child("Kite"),
-                    )
-                    .child(div().w(px(1.)).h(px(11.)).bg(theme::white(0x1A)).mx(px(3.)))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme::text_dim())
-                            .child(tagline),
-                    ),
-            )
-            .child(
-                div()
-                    .id("title-drag")
-                    .flex_1()
-                    .h_full()
-                    .min_w(px(16.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
-                            hitkit::start_drag(window);
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .children(hotkey_warning)
-                    .child(
-                        div()
-                            .id("win-settings")
-                            .size(px(26.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(settings_open, |el| {
-                                el.bg(theme::tint(theme::ACCENT, 0x26))
-                                    .border_1()
-                                    .border_color(theme::tint(theme::ACCENT, 0x48))
-                            })
-                            .when(!settings_open, |el| el.hover(|style| style.bg(theme::white(0x12))))
-                            .active(|style| style.opacity(0.7))
-                            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                                if this.settings_open {
-                                    this.close_settings(cx);
-                                } else {
-                                    this.open_settings(cx);
-                                }
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/settings.svg")
-                                    .size(px(14.))
-                                    .text_color(if settings_open { theme::accent() } else { theme::text_muted() }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("win-minimize")
-                            .size(px(26.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme::white(0x12)))
-                            .active(|style| style.opacity(0.7))
-                            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
-                                this.hide(window, cx);
-                            }))
-                            .child(svg().path("icons/minimize.svg").size(px(13.)).text_color(theme::text_muted())),
-                    )
-                    .child(
-                        div()
-                            .id("win-close")
-                            .size(px(26.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme::tint(theme::DANGER, 0x30)))
-                            .active(|style| style.opacity(0.7))
-                            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
-                                if this.settings.close_to_tray {
-                                    this.hide(window, cx);
-                                } else {
-                                    cx.quit();
-                                }
-                            }))
-                            .child(svg().path("icons/close.svg").size(px(12.)).text_color(theme::text_muted())),
-                    ),
-            )
-            .into_any_element()
-    }
 
     fn setting_toggle_row(
         &self,
@@ -1366,7 +1956,7 @@ impl Launcher {
             .w_full()
             .h(px(58.))
             .flex_none()
-            .rounded(px(12.))
+            .rounded(px(8.))
             .px(px(12.))
             .flex()
             .items_center()
@@ -1379,7 +1969,7 @@ impl Launcher {
             .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
                 this.toggle_setting(kind, cx);
             }))
-            .child(icon_tile(icon, accent, 34., 10., 14.))
+            .child(icon_tile(icon, accent, 34., 8., 14.))
             .child(
                 div()
                     .flex_1()
@@ -1423,12 +2013,162 @@ impl Launcher {
     }
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        match self.settings_tab {
+            SettingsTab::General => self.render_settings_general(cx),
+            SettingsTab::Extensions => self.render_settings_extensions(cx),
+        }
+    }
+
+    fn render_settings_scroll(
+        &self,
+        content: kite_sdk::gpui::Div,
+    ) -> kite_sdk::gpui::AnyElement {
+        div()
+            .id("settings-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn about_row(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let version = env!("CARGO_PKG_VERSION");
+        let status_line = |text: String, color: kite_sdk::gpui::Rgba| {
+            div()
+                .text_size(px(11.5))
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+
+        let available = self.update.available.clone();
+        let status = if self.update.installing {
+            status_line("安装程序已启动，Kite 即将重启…".to_string(), rgb(theme::ACCENT_CYAN))
+        } else if let Some(info) = &available {
+            if self.update.downloading {
+                status_line(
+                    format!(
+                        "正在下载 {}（{:.1} MB）…",
+                        info.asset_name,
+                        info.asset_size as f64 / 1_048_576.0
+                    ),
+                    theme::text_muted(),
+                )
+            } else {
+                status_line(
+                    format!("发现新版本 {}（当前 v{version}）", info.tag),
+                    rgb(theme::ACCENT),
+                )
+            }
+        } else if self.update.checking {
+            status_line("正在检查更新…".to_string(), theme::text_muted())
+        } else if let Some(error) = &self.update.error {
+            status_line(format!("检查失败：{error}"), rgb(theme::WARN))
+        } else if self.update.checked {
+            status_line("已是最新版本".to_string(), rgb(theme::SUCCESS))
+        } else {
+            status_line("启动时自动检查更新".to_string(), theme::text_muted())
+        };
+
+        let buttons = match &available {
+            Some(info) if !self.update.downloading && !self.update.installing => settings_button(
+                "update-install",
+                format!("下载并安装 v{}", info.version),
+                true,
+                false,
+                |launcher, cx| launcher.install_update(cx),
+                cx,
+            ),
+            Some(_) => settings_button(
+                "update-install",
+                if self.update.downloading { "下载中…" } else { "安装中…" }.to_string(),
+                true,
+                true,
+                |launcher, cx| launcher.install_update(cx),
+                cx,
+            ),
+            None => settings_button(
+                "update-check",
+                if self.update.checking { "检查中…" } else { "检查更新" }.to_string(),
+                false,
+                self.update.checking,
+                |launcher, cx| launcher.check_for_updates(cx),
+                cx,
+            ),
+        };
+
+        div()
+            .w_full()
+            .flex_none()
+            .rounded(px(8.))
+            .p(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .bg(theme::white(0x05))
+            .border_1()
+            .border_color(theme::white(0x0C))
+            .child(
+                div()
+                    .size(px(34.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(theme::accent_gradient())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(svg().path("icons/kite.svg").size(px(18.)).text_color(theme::white(0xF5))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .child("Kite"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme::text_dim())
+                                    .child(format!("v{version}")),
+                            ),
+                    )
+                    .child(status)
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_muted())
+                            .child("Rust · GPUI · 原生渲染，无 WebView · 设置保存于 %APPDATA%\\Kite\\settings.json"),
+                    ),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
+    // ---- General tab -------------------------------------------------------
+
+    fn render_settings_general(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         let autostart = self.settings.autostart;
         let close_to_tray = self.settings.close_to_tray;
         let hotkey_error = self.hotkey_error.clone();
         let tray_error = self.tray_error.clone();
-        let version = env!("CARGO_PKG_VERSION");
-        let extension_count = self.extensions.len();
 
         let autostart_row = self.setting_toggle_row(
             "setting-autostart",
@@ -1467,7 +2207,7 @@ impl Launcher {
             .w_full()
             .h(px(54.))
             .flex_none()
-            .rounded(px(12.))
+            .rounded(px(8.))
             .px(px(12.))
             .flex()
             .items_center()
@@ -1475,7 +2215,7 @@ impl Launcher {
             .bg(theme::white(0x05))
             .border_1()
             .border_color(theme::white(0x0C))
-            .child(icon_tile("icons/keyboard.svg", theme::ACCENT_CYAN, 34., 10., 14.))
+            .child(icon_tile("icons/keyboard.svg", theme::ACCENT_CYAN, 34., 8., 14.))
             .child(
                 div()
                     .flex_1()
@@ -1504,7 +2244,7 @@ impl Launcher {
             div()
                 .w_full()
                 .flex_none()
-                .rounded(px(12.))
+                .rounded(px(8.))
                 .px(px(12.))
                 .py(px(9.))
                 .flex()
@@ -1519,93 +2259,208 @@ impl Launcher {
                 .into_any_element()
         });
 
-        let mut extension_rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
-        for extension in &self.extensions {
-            let descriptor = extension.descriptor;
-            let name = descriptor.name().to_string();
-            let version_text = descriptor.version().to_string();
-            let author = descriptor.author().to_string();
-            let description = descriptor.description().to_string();
-            let icon = extension
-                .commands
-                .first()
-                .map(|command| command.icon.clone())
-                .filter(|icon| !icon.is_empty())
-                .unwrap_or_else(|| descriptor.icon().to_string());
-            let accent = extension
-                .commands
-                .first()
-                .map(|command| command.accent)
-                .filter(|accent| *accent != 0)
-                .unwrap_or(descriptor.accent);
-            let mut keyword_chips: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
-            for command in &extension.commands {
-                keyword_chips.push(kbd(command.keyword.clone()).into_any_element());
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .px(px(20.))
+            .pb(px(12.))
+            .child(section_title("常规"))
+            .child(autostart_row)
+            .child(tray_row)
+            .child(hotkey_row)
+            .children(tray_warning)
+            .child(section_title("关于"))
+            .child(self.about_row(cx));
+        self.render_settings_scroll(content)
+    }
+
+    // ---- Extensions tab ----------------------------------------------------
+
+    fn render_extension_row(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<kite_sdk::gpui::AnyElement> {
+        let extension = self.extensions.get(index)?;
+        let descriptor = extension.descriptor;
+        let extension_id = descriptor.id().to_string();
+        let name = descriptor.name().to_string();
+        let version_text = descriptor.version().to_string();
+        let author = descriptor.author().to_string();
+        let description = descriptor.description().to_string();
+        let enabled = extension.enabled;
+        let user_installed = extension.user_installed;
+        let meta_text = if user_installed {
+            format!("v{version_text} · {author} · 用户安装")
+        } else {
+            format!("v{version_text} · {author}")
+        };
+        let icon = extension
+            .commands
+            .first()
+            .map(|command| command.icon.clone())
+            .filter(|icon| !icon.is_empty())
+            .unwrap_or_else(|| descriptor.icon().to_string());
+        let accent = extension
+            .commands
+            .first()
+            .map(|command| command.accent)
+            .filter(|accent| *accent != 0)
+            .unwrap_or(descriptor.accent);
+        let mut keyword_chips: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        for command in &extension.commands {
+            keyword_chips.push(kbd(command.keyword.clone()).into_any_element());
+        }
+        let id_for_toggle = extension_id.clone();
+        let id_for_uninstall = extension_id.clone();
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .rounded(px(8.))
+                .px(px(12.))
+                .py(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .bg(theme::white(0x05))
+                .border_1()
+                .border_color(theme::white(0x0C))
+                .when(!enabled, |el| el.opacity(0.6))
+                .child(icon_tile(&icon, accent, 34., 8., 14.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::text())
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme::text_dim())
+                                        .child(meta_text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme::text_muted())
+                                .child(description),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .flex_wrap()
+                                .children(keyword_chips),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ext-toggle-{extension_id}")))
+                                .relative()
+                                .w(px(38.))
+                                .h(px(22.))
+                                .flex_none()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if enabled { rgb(accent) } else { theme::white(0x16) })
+                                .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                    this.toggle_extension(id_for_toggle.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.))
+                                        .left(px(if enabled { 19. } else { 3. }))
+                                        .size(px(16.))
+                                        .rounded_full()
+                                        .bg(theme::white(0xF2)),
+                                ),
+                        )
+                        .when(user_installed, |el| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("ext-uninstall-{extension_id}")))
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(theme::white(0x14))
+                                    .hover(|style| {
+                                        style
+                                            .bg(theme::tint(theme::DANGER, 0x22))
+                                            .border_color(theme::tint(theme::DANGER, 0x50))
+                                    })
+                                    .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                        this.uninstall_extension(id_for_uninstall.clone(), cx);
+                                    }))
+                                    .child(svg().path("icons/trash.svg").size(px(12.)).text_color(theme::text_muted()))
+                                    .child(div().text_size(px(11.)).text_color(theme::text_muted()).child("卸载")),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_settings_extensions(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let extension_count = self.extensions.len();
+
+        // ---- Infinite scroll: request the next page when close to the bottom.
+        {
+            let offset_y = self.settings_scroll.offset().y;
+            let max_y = self.settings_scroll.max_offset().y;
+            if self.market.loaded
+                && self.market.has_more
+                && !self.market.loading
+                && !self.market.loading_more
+                && self.market.error.is_none()
+                && max_y > px(0.)
+                && offset_y >= max_y - px(180.)
+            {
+                self.load_more_market(cx);
             }
-            extension_rows.push(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .rounded(px(12.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .bg(theme::white(0x05))
-                    .border_1()
-                    .border_color(theme::white(0x0C))
-                    .child(icon_tile(&icon, accent, 34., 10., 14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::text())
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(theme::text_dim())
-                                            .child(format!("v{version_text} · {author}")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(theme::text_muted())
-                                    .child(description),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .flex_wrap()
-                                    .children(keyword_chips),
-                            ),
-                    )
-                    .into_any_element(),
-            );
+        }
+
+        let mut extension_rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        for index in 0..extension_count {
+            if let Some(row) = self.render_extension_row(index, cx) {
+                extension_rows.push(row);
+            }
         }
         for error in &self.extension_errors {
             extension_rows.push(
                 div()
                     .w_full()
                     .flex_none()
-                    .rounded(px(12.))
+                    .rounded(px(8.))
                     .px(px(12.))
                     .py(px(9.))
                     .bg(theme::tint(theme::WARN, 0x14))
@@ -1622,66 +2477,468 @@ impl Launcher {
                 div()
                     .text_size(px(11.5))
                     .text_color(theme::text_dim())
-                    .child("未发现扩展。将扩展 DLL 放入程序目录的 extensions 文件夹即可加载。")
+                    .child("未发现扩展。从下方扩展商店安装，或将扩展 DLL 放入 %APPDATA%\\Kite\\extensions。")
                     .into_any_element(),
             );
         }
 
-        let about_row = div()
+        // ---- GitHub extension marketplace (topic: kite-ext) ----
+        let market_sort = self.market.sort;
+        let market_query = self.market.query.clone();
+        let market_loading = self.market.loading;
+        let market_loading_more = self.market.loading_more;
+        let market_loaded = self.market.loaded;
+        let market_error = self.market.error.clone();
+        let market_repos = self.market.repos.clone();
+        let market_total = self.market.total_count;
+        let market_has_more = self.market.has_more;
+        let search_focused = self.market_search_focused;
+        let busy_repo = self.market.busy_repo.clone();
+        let any_busy = busy_repo.is_some();
+
+        // Search box
+        let clear_button = if market_query.is_empty() {
+            div().size(px(0.)).into_any_element()
+        } else {
+            div()
+                .id("market-search-clear")
+                .size(px(20.))
+                .flex_none()
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::white(0x18)))
+                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                    this.set_market_query(String::new(), cx);
+                }))
+                .child(svg().path("icons/close.svg").size(px(10.)).text_color(theme::text_muted()))
+                .into_any_element()
+        };
+        let search_box = div()
+            .id("market-search")
             .w_full()
+            .h(px(34.))
             .flex_none()
-            .rounded(px(12.))
-            .p(px(12.))
+            .rounded(px(8.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .bg(theme::white(0x05))
+            .gap(px(8.))
+            .px(px(10.))
+            .cursor_pointer()
+            .bg(theme::white(0x08))
             .border_1()
-            .border_color(theme::white(0x0C))
-            .child(
-                div()
-                    .size(px(34.))
-                    .flex_none()
-                    .rounded(px(10.))
-                    .bg(theme::accent_gradient())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(svg().path("icons/kite.svg").size(px(18.)).text_color(theme::white(0xF5))),
-            )
+            .border_color(if search_focused { theme::tint(theme::ACCENT, 0x55) } else { theme::white(0x10) })
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                if !this.market_search_focused {
+                    this.market_search_focused = true;
+                    cx.notify();
+                }
+            }))
+            .child(svg().path("icons/search.svg").size(px(14.)).text_color(theme::text_dim()))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(MarketSearchElement {
+                        launcher: cx.entity(),
+                    }),
+            )
+            .child(clear_button);
+
+        let mut sort_chips: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        for (option, chip_id) in [
+            (market::MarketSort::Stars, "market-sort-stars"),
+            (market::MarketSort::Updated, "market-sort-updated"),
+        ] {
+            let active = market_sort == option;
+            sort_chips.push(
+                div()
+                    .id(chip_id)
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded(px(5.))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(if active { theme::tint(theme::ACCENT, 0x22) } else { theme::white(0x07) })
+                    .border_color(if active { theme::tint(theme::ACCENT, 0x55) } else { theme::white(0x10) })
+                    .text_size(px(11.))
+                    .text_color(if active { theme::accent() } else { theme::text_muted() })
+                    .hover(|style| style.bg(theme::white(0x14)))
+                    .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                        this.set_market_sort(option, cx);
+                    }))
+                    .child(option.label())
+                    .into_any_element(),
+            );
+        }
+        let refresh_label = if market_loading { "搜索中…" } else { "刷新" };
+        let refresh_button = div()
+            .id("market-refresh")
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(theme::white(0x12))
+            .bg(theme::white(0x07))
+            .hover(|style| style.bg(theme::white(0x14)))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                if this.market.loading {
+                    return;
+                }
+                this.refresh_market(cx);
+            }))
+            .child(svg().path("icons/update.svg").size(px(11.)).text_color(theme::text_muted()))
+            .child(div().text_size(px(11.)).text_color(theme::text_muted()).child(refresh_label));
+
+        let loaded_label = if market_loaded && !market_repos.is_empty() {
+            if market_has_more {
+                format!("已加载 {} / 共 {} 个仓库", market_repos.len(), market_total)
+            } else {
+                format!("共 {} 个仓库", market_total)
+            }
+        } else if market_loaded && market_total == 0 && market_query.trim().is_empty() {
+            String::new()
+        } else if market_loaded {
+            String::new()
+        } else {
+            String::new()
+        };
+
+        let market_heading = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pt(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w(px(0.))
                     .child(
                         div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_dim())
+                            .child("扩展商店 · GitHub topic: kite-ext"),
+                    )
+                    .when(!loaded_label.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme::text_dim())
+                                .child(loaded_label.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(sort_chips)
+                    .child(refresh_button),
+            );
+
+        let mut market_rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        if market_repos.is_empty() {
+            if market_loading {
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .rounded(px(8.))
+                        .px(px(12.))
+                        .py(px(14.))
+                        .flex()
+                        .items_center()
+                        .bg(theme::white(0x04))
+                        .border_1()
+                        .border_color(theme::white(0x0A))
+                        .text_size(px(11.5))
+                        .text_color(theme::text_muted())
+                        .child("正在从 GitHub 搜索 kite-ext 主题的扩展仓库…")
+                        .into_any_element(),
+                );
+            } else if let Some(error) = &market_error {
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .rounded(px(8.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .bg(theme::tint(theme::WARN, 0x14))
+                        .border_1()
+                        .border_color(theme::tint(theme::WARN, 0x40))
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::WARN))
+                        .child(error.clone())
+                        .into_any_element(),
+                );
+            } else if market_loaded {
+                let empty_text = if market_query.trim().is_empty() {
+                    "暂未找到包含 kite-ext 主题的仓库".to_string()
+                } else {
+                    format!("没有找到与“{}”匹配的扩展仓库", market_query.trim())
+                };
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .rounded(px(8.))
+                        .px(px(12.))
+                        .py(px(14.))
+                        .bg(theme::white(0x04))
+                        .border_1()
+                        .border_color(theme::white(0x0A))
+                        .text_size(px(11.5))
+                        .text_color(theme::text_muted())
+                        .child(empty_text)
+                        .into_any_element(),
+                );
+            }
+        }
+        for repo in &market_repos {
+            let installed = self.repo_installed(repo);
+            let busy = busy_repo.as_deref() == Some(repo.full_name.as_str());
+            let description = repo
+                .description
+                .clone()
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "（该仓库没有填写简介）".to_string());
+            let repo_for_click = repo.full_name.clone();
+            let install_button = if busy {
+                div()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .bg(theme::white(0x08))
+                    .border_1()
+                    .border_color(theme::white(0x12))
+                    .text_size(px(11.5))
+                    .text_color(theme::text_muted())
+                    .child("安装中…")
+                    .into_any_element()
+            } else {
+                let label = if installed { "重新安装" } else { "安装" };
+                div()
+                    .id(SharedString::from(format!("market-install-{}", repo.full_name)))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(if installed { theme::white(0x08) } else { theme::tint(theme::ACCENT, 0x26) })
+                    .border_1()
+                    .border_color(if installed { theme::white(0x14) } else { theme::tint(theme::ACCENT, 0x55) })
+                    .when(any_busy, |el| el.opacity(0.5))
+                    .hover(|style| style.bg(theme::white(0x18)))
+                    .text_size(px(11.5))
+                    .text_color(if installed { theme::text_muted() } else { theme::accent() })
+                    .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                        this.install_repo(repo_for_click.clone(), cx);
+                    }))
+                    .child(label)
+                    .into_any_element()
+            };
+            market_rows.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .bg(theme::white(0x05))
+                    .border_1()
+                    .border_color(theme::white(0x0C))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_none()
+                            .rounded(px(8.))
+                            .bg(theme::tint(theme::ACCENT, 0x22))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::text())
-                                    .child("Kite"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme::text_dim())
-                                    .child(format!("v{version}")),
-                            ),
+                            .justify_center()
+                            .child(svg().path("icons/globe.svg").size(px(17.)).text_color(theme::accent())),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(theme::text_muted())
-                            .child("Rust · GPUI · 原生渲染，无 WebView · 设置保存于 %APPDATA%\\Kite\\settings.json"),
-                    ),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::text())
+                                            .child(repo.full_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(theme::WARN))
+                                            .child(format!("★ {}", repo.stargazers_count)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(theme::text_muted())
+                                    .child(description),
+                            ),
+                    )
+                    .when(installed, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme::SUCCESS))
+                                .child("已安装"),
+                        )
+                    })
+                    .child(install_button)
+                    .into_any_element(),
             );
+        }
+
+        // Footer row under the list: loading / load-more / retry / all loaded.
+        if !market_repos.is_empty() {
+            if market_loading_more {
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .py(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .text_color(theme::text_muted())
+                        .child("正在加载更多…")
+                        .into_any_element(),
+                );
+            } else if let Some(error) = &market_error {
+                let error_for_click = error.clone();
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .rounded(px(8.))
+                        .px(px(12.))
+                        .py(px(9.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .bg(theme::tint(theme::WARN, 0x14))
+                        .border_1()
+                        .border_color(theme::tint(theme::WARN, 0x40))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme::WARN))
+                                .child(error_for_click),
+                        )
+                        .child(
+                            div()
+                                .id("market-load-more-retry")
+                                .h(px(24.))
+                                .px(px(8.))
+                                .flex_none()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(theme::white(0x14))
+                                .text_size(px(11.))
+                                .text_color(theme::text_muted())
+                                .hover(|style| style.bg(theme::white(0x14)))
+                                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                    this.load_more_market(cx);
+                                }))
+                                .child("重试"),
+                        )
+                        .into_any_element(),
+                );
+            } else if market_has_more {
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .py(px(4.))
+                        .child(
+                            div()
+                                .id("market-load-more")
+                                .h(px(28.))
+                                .px(px(14.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(theme::white(0x12))
+                                .bg(theme::white(0x07))
+                                .text_size(px(11.5))
+                                .text_color(theme::text_muted())
+                                .hover(|style| style.bg(theme::white(0x16)))
+                                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                    this.load_more_market(cx);
+                                }))
+                                .child("加载更多"),
+                        )
+                        .into_any_element(),
+                );
+            } else if market_loaded {
+                market_rows.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .py(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .text_color(theme::text_dim())
+                        .child("已加载全部结果")
+                        .into_any_element(),
+                );
+            }
+        }
 
         let content = div()
             .flex()
@@ -1690,27 +2947,12 @@ impl Launcher {
             .w_full()
             .px(px(20.))
             .pb(px(12.))
-            .child(section_title("常规"))
-            .child(autostart_row)
-            .child(tray_row)
-            .child(hotkey_row)
-            .children(tray_warning)
-            .child(section_title(format!("扩展（{extension_count}）").as_str()))
+            .child(section_title(format!("已安装的扩展（{extension_count}）").as_str()))
             .children(extension_rows)
-            .child(section_title("关于"))
-            .child(about_row);
-
-        div()
-            .id("settings-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.settings_scroll)
-            .child(content)
-            .into_any_element()
+            .child(market_heading)
+            .child(search_box)
+            .children(market_rows);
+        self.render_settings_scroll(content)
     }
 
     fn render_settings_footer(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
@@ -1744,14 +2986,112 @@ impl Launcher {
             .into_any_element()
     }
 
+    fn settings_button(&self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let settings_open = self.settings_open;
+        div()
+            .id("win-settings")
+            .size(px(24.))
+            .flex_none()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(settings_open, |el| {
+                el.bg(theme::tint(theme::ACCENT, 0x26))
+                    .border_1()
+                    .border_color(theme::tint(theme::ACCENT, 0x48))
+            })
+            .when(!settings_open, |el| el.hover(|style| style.bg(theme::white(0x12))))
+            .active(|style| style.opacity(0.7))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                if this.settings_open {
+                    this.close_settings(cx);
+                } else {
+                    this.open_settings(cx);
+                }
+            }))
+            .child(
+                svg()
+                    .path("icons/settings.svg")
+                    .size(px(14.))
+                    .text_color(if settings_open { theme::accent() } else { theme::text_muted() }),
+            )
+            .into_any_element()
+    }
+
+    fn render_settings_header(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let button = self.settings_button(cx);
+        let active_tab = self.settings_tab;
+        let extension_count = self.extensions.len();
+        let mut tabs: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        for (tab, tab_id, label) in [
+            (SettingsTab::General, "settings-tab-general", "通用".to_string()),
+            (
+                SettingsTab::Extensions,
+                "settings-tab-extensions",
+                format!("扩展 {extension_count}"),
+            ),
+        ] {
+            let active = tab == active_tab;
+            tabs.push(
+                div()
+                    .id(tab_id)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(if active { theme::tint(theme::ACCENT, 0x26) } else { theme::white(0x06) })
+                    .border_color(if active {
+                        theme::tint(theme::ACCENT, 0x50)
+                    } else {
+                        theme::white(0x0E)
+                    })
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active { theme::accent() } else { theme::text_muted() })
+                    .hover(|style| style.bg(theme::white(0x14)))
+                    .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                        this.set_settings_tab(tab, cx);
+                    }))
+                    .child(label)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .h(px(66.))
+            .w_full()
+            .flex_none()
+            .pt(px(12.))
+            .px(px(24.))
+            .pb(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child("设置"),
+            )
+            .child(div().flex().items_center().gap(px(6.)).children(tabs))
+            .child(div().flex_1())
+            .child(button)
+            .into_any_element()
+    }
+
     fn render_search(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         let clear_button = if self.content.is_empty() {
             div().size(px(0.)).into_any_element()
         } else {
             div()
                 .id("search-clear")
-                .size(px(24.))
-                .rounded(px(8.))
+                .size(px(22.))
+                .rounded(px(6.))
                 .bg(theme::white(0x0A))
                 .flex()
                 .items_center()
@@ -1762,37 +3102,39 @@ impl Launcher {
                 .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
                     this.clear_query(window, cx);
                 }))
-                .child(svg().path("icons/close.svg").size(px(11.)).text_color(theme::text_muted()))
+                .child(svg().path("icons/close.svg").size(px(10.)).text_color(theme::text_muted()))
                 .into_any_element()
         };
+        let settings_button = self.settings_button(cx);
 
         let element = InputElement { launcher: cx.entity() };
 
         div()
-            .px(px(18.))
-            .pb(px(10.))
+            .pt(px(12.))
+            .px(px(12.))
+            .pb(px(8.))
             .w_full()
             .flex_none()
             .child(
                 div()
-                    .h(px(48.))
+                    .h(px(46.))
                     .w_full()
-                    .rounded(px(14.))
+                    .rounded(px(8.))
                     .bg(theme::white(0x08))
                     .border_1()
                     .border_color(theme::white(0x10))
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .px(px(14.))
-                    .child(svg().path("icons/search.svg").size(px(19.)).text_color(theme::text_dim()))
+                    .px(px(12.))
+                    .child(svg().path("icons/search.svg").size(px(17.)).text_color(theme::text_dim()))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .overflow_hidden()
-                            .text_size(px(20.))
-                            .line_height(px(30.))
+                            .text_size(px(19.))
+                            .line_height(px(28.))
                             .text_color(theme::text())
                             .font_family("Microsoft YaHei UI")
                             .child(element),
@@ -1805,112 +3147,37 @@ impl Launcher {
                             .gap(px(4.))
                             .child(kbd("Alt"))
                             .child(kbd("Space")),
-                    ),
+                    )
+                    .child(settings_button),
             )
             .into_any_element()
     }
 
-    fn render_filters(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        if let Some(active) = &self.active_extension {
-            let icon = active.icon.clone();
-            let accent = active.accent;
-            let name = active.name.clone();
-            let keyword = active.keyword.clone();
-            return div()
-                .h(px(34.))
-                .w_full()
-                .flex_none()
-                .px(px(20.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(icon_tile(&icon, accent, 22., 7., 11.5))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(name),
-                        )
-                        .child(kbd(keyword))
-                        .child(div().text_size(px(11.)).text_color(theme::text_dim()).child("自定义扩展界面")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(div().size(px(5.)).rounded_full().bg(rgb(theme::SUCCESS)))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(theme::text_dim())
-                                .child("Rust + GPUI DLL"),
-                        ),
-                )
-                .into_any_element();
-        }
-
-        let mut chips = div().flex().items_center().gap(px(4.));
-        for filter in Filter::ALL {
-            let active = filter == self.filter;
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("filter-{}", filter.label())))
-                    .h(px(24.))
-                    .px(px(10.))
-                    .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .cursor_pointer()
-                    .border_1()
-                    .when(active, |el| {
-                        el.bg(theme::tint(theme::ACCENT, 0x26))
-                            .border_color(theme::tint(theme::ACCENT, 0x48))
-                            .text_color(theme::accent())
-                    })
-                    .when(!active, |el| {
-                        el.border_color(theme::transparent_border())
-                            .text_color(theme::text_muted())
-                            .hover(|style| style.bg(theme::white(0x08)).text_color(theme::text()))
-                    })
-                    .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                        this.set_filter(filter, cx);
-                    }))
-                    .child(filter.label()),
-            );
-        }
-
-        let meta = if self.content.trim().is_empty() {
-            format!("共 {} 个项目 · {} 个扩展", self.all_items.len(), self.extensions.len())
-        } else if self.total_matches > self.results.len() {
-            format!(
-                "前 {} 项 / 共 {} 项 · {:.1} ms",
-                self.results.len(),
-                self.total_matches,
-                self.query_ms
-            )
-        } else {
-            format!("{} 个结果 · {:.1} ms", self.total_matches, self.query_ms)
+    fn render_extension_header(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let Some(active) = &self.active_extension else {
+            return div().into_any_element();
         };
-
+        let icon = active.icon.clone();
+        let accent = active.accent;
+        let name = active.name.clone();
+        let keyword = active.keyword.clone();
         div()
-            .h(px(34.))
+            .h(px(32.))
             .w_full()
             .flex_none()
-            .px(px(20.))
+            .px(px(16.))
             .flex()
             .items_center()
-            .justify_between()
-            .child(chips)
-            .child(div().text_size(px(11.)).text_color(theme::text_dim()).child(meta))
+            .gap(px(8.))
+            .child(icon_tile(&icon, accent, 20., 5., 11.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child(name),
+            )
+            .child(kbd(keyword))
             .into_any_element()
     }
 
@@ -1921,16 +3188,17 @@ impl Launcher {
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .px(px(18.))
+                .px(px(12.))
                 .pb(px(10.))
                 .flex()
                 .flex_col()
+                .child(ExtensionInputElement { launcher: cx.entity() })
                 .child(
                     div()
                         .flex_1()
                         .min_h(px(0.))
                         .w_full()
-                        .rounded(px(14.))
+                        .rounded(px(8.))
                         .overflow_hidden()
                         .border_1()
                         .border_color(theme::white(0x0C))
@@ -1943,7 +3211,7 @@ impl Launcher {
         if self.results.is_empty() {
             let query = self.content.trim().to_string();
             let (title, hint) = if query.is_empty() {
-                ("这里空空如也".to_string(), "切换分类，或输入其它关键字试试")
+                ("这里空空如也".to_string(), "输入其它关键字试试")
             } else {
                 (
                     format!("没有找到「{}」", query),
@@ -1961,15 +3229,15 @@ impl Launcher {
                 .gap(px(8.))
                 .child(
                     div()
-                        .size(px(46.))
-                        .rounded(px(14.))
+                        .size(px(44.))
+                        .rounded(px(8.))
                         .bg(theme::white(0x06))
                         .border_1()
                         .border_color(theme::white(0x0C))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(svg().path("icons/search.svg").size(px(20.)).text_color(theme::text_dim())),
+                        .child(svg().path("icons/search.svg").size(px(19.)).text_color(theme::text_dim())),
                 )
                 .child(
                     div()
@@ -1998,7 +3266,7 @@ impl Launcher {
             let category_chip = div()
                 .h(px(20.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(4.))
                 .flex()
                 .items_center()
                 .text_size(px(10.5))
@@ -2018,8 +3286,8 @@ impl Launcher {
                 .h(px(54.))
                 .w_full()
                 .flex_none()
-                .rounded(px(11.))
-                .px(px(11.))
+                .rounded(px(8.))
+                .px(px(10.))
                 .flex()
                 .items_center()
                 .gap(px(12.))
@@ -2055,17 +3323,41 @@ impl Launcher {
                     }
                 }))
                 .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, window, cx| {
-                    if this.active_extension.is_none() {
+                    if this.active_extension.is_none() && !this.settings_open {
+                        this.context_menu = None;
                         this.activate_index(index, window, cx);
                     }
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this: &mut Launcher, event: &MouseDownEvent, _window, cx| {
+                        if this.active_extension.is_some() || this.settings_open {
+                            return;
+                        }
+                        let can_open_menu = this
+                            .results
+                            .get(index)
+                            .is_some_and(|item| supports_context_menu(&item.action));
+                        if !can_open_menu {
+                            this.context_menu = None;
+                            cx.notify();
+                            return;
+                        }
+                        this.cursor = index;
+                        this.context_menu = Some(ContextMenuState {
+                            index,
+                            position: event.position,
+                        });
+                        cx.notify();
+                    }),
+                )
                 .child(match app_icon_images.get(index).and_then(|image| image.clone()) {
                     Some(image) => img(image)
                         .size(px(36.))
                         .flex_none()
-                        .rounded(px(10.))
+                        .rounded(px(6.))
                         .into_any_element(),
-                    None => icon_tile(&icon, accent, 36., 10., 15.),
+                    None => icon_tile(&icon, accent, 36., 6., 15.),
                 })
                 .child(
                     div()
@@ -2116,73 +3408,184 @@ impl Launcher {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&scroll_handle)
-            .px(px(12.))
-            .pb(px(8.))
+            .px(px(10.))
+            .pb(px(10.))
             .children(rows)
             .into_any_element()
     }
 
-    fn render_footer(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let extension_active = self.active_extension.is_some();
-        let hints = if extension_active {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(hint("Esc", "返回搜索"))
-                .child(hint("Ctrl+D", "分离为独立窗口"))
-                .child(hint("Backspace", "删除关键字"))
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(hint("↑↓", "选择"))
-                .child(hint("↵", "打开"))
-                .child(hint("Tab", "切换分类"))
-                .child(hint("Esc", "隐藏"))
+    fn run_context_action(
+        &mut self,
+        kind: ContextAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
         };
+        let Some(item) = self.results.get(menu.index).cloned() else {
+            cx.notify();
+            return;
+        };
+        let result = match kind {
+            ContextAction::Reveal => kite_core::launch::reveal_in_explorer(&item.action),
+            ContextAction::RunAsAdmin => kite_core::launch::run_as_admin(&item.action),
+        };
+        match result {
+            Ok(()) => {
+                if matches!(kind, ContextAction::RunAsAdmin) {
+                    self.usage.record(&item.id);
+                }
+                self.hide(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
 
-        let right = if let Some(notice) = &self.notice {
+    fn render_context_menu(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<kite_sdk::gpui::AnyElement> {
+        let menu = self.context_menu?;
+        let item = self.results.get(menu.index)?;
+        if !supports_context_menu(&item.action) {
+            return None;
+        }
+        let action = item.action.clone();
+        let can_reveal = matches!(action, Action::LaunchShortcut(_) | Action::Spawn { .. });
+        let can_admin = can_reveal;
+        let rows = (can_reveal as usize) + (can_admin as usize);
+        if rows == 0 {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let menu_w = 188.0_f32;
+        let menu_h = 10.0 + rows as f32 * 32.0 + (rows.saturating_sub(1)) as f32 * 2.0;
+        let x = menu
+            .position
+            .x
+            .as_f32()
+            .min(viewport.width.as_f32() - menu_w - 8.0)
+            .max(8.0);
+        let y = menu
+            .position
+            .y
+            .as_f32()
+            .min(viewport.height.as_f32() - menu_h - 8.0)
+            .max(8.0);
+
+        let mut menu_el = div()
+            .id("context-menu")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .py(px(5.))
+            .px(px(5.))
+            .rounded(px(8.))
+            .bg(theme::panel_background())
+            .border_1()
+            .border_color(theme::white(0x1E))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+
+        if can_reveal {
+            menu_el = menu_el.child(
+                div()
+                    .id("ctx-reveal")
+                    .occlude()
+                    .h(px(32.))
+                    .w_full()
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::white(0x10)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Launcher, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.run_context_action(ContextAction::Reveal, window, cx);
+                        }),
+                    )
+                    .child(svg().path("icons/folder.svg").size(px(14.)).text_color(theme::text_muted()))
+                    .child(div().text_size(px(12.5)).text_color(theme::text()).child("打开文件位置")),
+            );
+        }
+        if can_admin {
+            menu_el = menu_el.child(
+                div()
+                    .id("ctx-admin")
+                    .occlude()
+                    .h(px(32.))
+                    .w_full()
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::white(0x10)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Launcher, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.run_context_action(ContextAction::RunAsAdmin, window, cx);
+                        }),
+                    )
+                    .child(svg().path("icons/shield.svg").size(px(14.)).text_color(theme::text_muted()))
+                    .child(div().text_size(px(12.5)).text_color(theme::text()).child("以管理员身份启动")),
+            );
+        }
+        Some(menu_el.into_any_element())
+    }
+
+    fn render_toast(&mut self, _cx: &mut Context<Self>) -> Option<kite_sdk::gpui::AnyElement> {
+        if self.settings_open {
+            return None;
+        }
+        let (text, is_error) = if let Some(notice) = &self.notice {
+            let is_error = notice.contains("失败")
+                || notice.contains("无法")
+                || notice.contains("错误")
+                || notice.contains("取消")
+                || notice.contains("不支持");
+            (notice.clone(), is_error)
+        } else if !self.extension_errors.is_empty() {
+            (format!("{} 个扩展加载失败，可在设置中查看", self.extension_errors.len()), true)
+        } else if let Some(error) = &self.hotkey_error {
+            (error.clone(), true)
+        } else {
+            return None;
+        };
+        let color = if is_error { rgb(theme::WARN) } else { rgb(theme::SUCCESS) };
+        Some(
             div()
+                .id("kite-toast")
+                .absolute()
+                .bottom(px(10.))
+                .right(px(12.))
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .bg(rgb(0x151B2B))
+                .border_1()
+                .border_color(theme::white(0x1C))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().size(px(5.)).rounded_full().bg(rgb(theme::SUCCESS)))
-                .child(div().text_size(px(11.5)).text_color(rgb(theme::SUCCESS)).child(notice.clone()))
-                .into_any_element()
-        } else if !self.extension_errors.is_empty() {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .child(div().size(px(5.)).rounded_full().bg(rgb(theme::WARN)))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::WARN))
-                        .child(format!("{} 个扩展加载失败", self.extension_errors.len())),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .text_size(px(10.5))
-                .text_color(theme::white(0x26))
-                .child("Rust · GPUI · 原生渲染，无 WebView")
-                .into_any_element()
-        };
-
-        div()
-            .h(px(36.))
-            .w_full()
-            .flex_none()
-            .px(px(18.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(hints)
-            .child(right)
-            .into_any_element()
+                .child(div().size(px(5.)).rounded_full().bg(color))
+                .child(div().text_size(px(11.5)).text_color(color).child(text))
+                .into_any_element(),
+        )
     }
 
     fn render_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
@@ -2211,8 +3614,6 @@ impl Launcher {
             });
         }
 
-        let top = self.render_top_bar(cx);
-
         let card = div()
             .relative()
             .flex()
@@ -2220,39 +3621,44 @@ impl Launcher {
             .flex_1()
             .w_full()
             .min_h(px(0.))
-            .rounded(px(22.))
+            .rounded(px(12.))
             .overflow_hidden()
             .bg(theme::card_background())
             .border_1()
             .border_color(theme::white(0x16))
             .child(
                 div()
+                    .id("title-drag")
                     .absolute()
                     .top(px(0.))
                     .left(px(0.))
                     .right(px(0.))
-                    .h(px(1.))
-                    .bg(theme::hairline_gradient()),
-            )
-            .child(top);
+                    .h(px(12.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
+                            hitkit::start_drag(window);
+                        }),
+                    ),
+            );
 
         if self.settings_open {
+            let header = self.render_settings_header(cx);
             let body = self.render_settings(cx);
             let footer = self.render_settings_footer(cx);
-            return card.child(body).child(footer).into_any_element();
+            return card.child(header).child(body).child(footer).into_any_element();
         }
 
         let search = self.render_search(cx);
-        let filters = self.render_filters(cx);
+        let header = if self.active_extension.is_some() {
+            Some(self.render_extension_header(cx))
+        } else {
+            None
+        };
         let body = self.render_body(cx);
-        let footer = self.render_footer(cx);
-        card.child(search).child(filters).child(body).child(footer).into_any_element()
+        card.child(search).children(header).child(body).into_any_element()
     }
 }
-
-// ---------------------------------------------------------------------------
-// EntityInputHandler — bridges GPUI/Windows IME to the launcher query
-// ---------------------------------------------------------------------------
 
 impl EntityInputHandler for Launcher {
     fn text_for_range(
@@ -2262,6 +3668,15 @@ impl EntityInputHandler for Launcher {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.active_extension.is_some() {
+            actual_range.replace(0..0);
+            return Some(String::new());
+        }
+        if self.settings_open {
+            let len = self.market.query.encode_utf16().count();
+            actual_range.replace(0..len);
+            return Some(self.market.query.clone());
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
@@ -2273,6 +3688,19 @@ impl EntityInputHandler for Launcher {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if self.active_extension.is_some() {
+            return Some(UTF16Selection {
+                range: 0..0,
+                reversed: false,
+            });
+        }
+        if self.settings_open {
+            let len = self.market.query.encode_utf16().count();
+            return Some(UTF16Selection {
+                range: len..len,
+                reversed: false,
+            });
+        }
         Some(UTF16Selection {
             range: self.range_to_utf16(&self.selected_range),
             reversed: self.selection_reversed,
@@ -2285,6 +3713,9 @@ impl EntityInputHandler for Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_extension.is_some() {
+            return;
+        }
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -2292,17 +3723,42 @@ impl EntityInputHandler for Launcher {
     }
 
     fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        if self.active_extension.is_some() {
+            return Some(0);
+        }
+        if self.settings_open {
+            return Some(self.market.query.encode_utf16().count());
+        }
         Some(self.content.encode_utf16().count())
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        if self.active_extension.is_some() {
+            return None;
+        }
+        if self.settings_open {
+            let range = self.market_marked_range.clone()?;
+            let query = &self.market.query;
+            let start = query[..range.start.min(query.len())].encode_utf16().count();
+            let end = start
+                + query[range.start.min(query.len())..range.end.min(query.len())]
+                    .encode_utf16()
+                    .count();
+            return Some(start..end);
+        }
         self.marked_range
             .as_ref()
             .map(|range| self.range_to_utf16(range))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_extension.is_some() {
+            return;
+        }
         if self.settings_open {
+            if self.market_marked_range.take().is_some() {
+                cx.notify();
+            }
             return;
         }
         self.marked_range = None;
@@ -2317,7 +3773,14 @@ impl EntityInputHandler for Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_extension.is_some() {
+            self.forward_extension_input(input_element::INPUT_TEXT, new_text, cx);
+            return;
+        }
         if self.settings_open {
+            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
+                self.replace_market_query(new_text, false, cx);
+            }
             return;
         }
         let range = range_utf16
@@ -2344,7 +3807,17 @@ impl EntityInputHandler for Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_extension.is_some() {
+            // IME composition (preedit) updates arrive here; forwarding them
+            // would insert every intermediate pinyin string into the
+            // extension. Only the committed result (delivered through
+            // `replace_text_in_range`) is forwarded.
+            return;
+        }
         if self.settings_open {
+            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
+                self.replace_market_query(new_text, false, cx);
+            }
             return;
         }
         let range = range_utf16
@@ -2379,17 +3852,44 @@ impl EntityInputHandler for Launcher {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<kite_sdk::gpui::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<kite_sdk::gpui::Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
+        if self.active_extension.is_some() {
+            // Extensions render their own caret; report it so the IME
+            // candidate window appears next to it instead of a screen corner.
+            let [x, y, width, height] = self.extension_caret_bounds(cx)?;
+            return Some(Bounds::from_corners(
+                point(px(x), px(y)),
+                point(px(x + width.max(1.0)), px(y + height.max(1.0))),
+            ));
+        }
+        if self.settings_open {
+            // Marketplace search box: caret sits at the end of the query.
+            let target = self.market_last_bounds?;
+            let query = self.market.query.clone();
+            let index = utf16_to_byte_offset(&query, range_utf16.end);
+            let x = caret_x_for_text(&query, index, px(12.5), window);
+            return Some(Bounds::from_corners(
+                point(target.left() + px(x), target.top()),
+                point(target.left() + px(x) + px(1.), target.bottom()),
+            ));
         }
         let range = self.range_from_utf16(&range_utf16);
+        let x = match self.last_layout.as_ref() {
+            Some(line) if line.text == self.content => line.x_for_index(range.start).as_f32(),
+            _ => {
+                // The cached layout is stale (or shows the placeholder while
+                // the query is empty); measure the query directly so the IME
+                // candidate window still lands next to the caret.
+                let content = self.content.to_string();
+                let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+                caret_x_for_text(&content, range.start, font_size, window)
+            }
+        };
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(bounds.left() + px(x), bounds.top()),
+            point(bounds.left() + px(x) + px(1.), bounds.bottom()),
         ))
     }
 
@@ -2411,6 +3911,9 @@ impl EntityInputHandler for Launcher {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.settings_open || self.active_extension.is_some() {
+            return None;
+        }
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
@@ -2451,8 +3954,41 @@ impl Render for Launcher {
         let card = self.render_card(window, cx);
         let focus_handle = self.focus_handle.clone();
 
+        let mut overlay: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        if let Some(menu) = self.render_context_menu(window, cx) {
+            overlay.push(
+                div()
+                    .id("ctx-backdrop")
+                    .occlude()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .bg(theme::black(0x01))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Launcher, _: &MouseDownEvent, _window, cx| {
+                        if this.context_menu.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this: &mut Launcher, _: &MouseDownEvent, _window, cx| {
+                        if this.context_menu.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            );
+            overlay.push(menu);
+        }
+        if self.context_menu.is_none() {
+            if let Some(toast) = self.render_toast(cx) {
+                overlay.push(toast);
+            }
+        }
+
         div()
             .id("kite-root")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -2465,8 +4001,6 @@ impl Render for Launcher {
             .on_action(cx.listener(Self::on_down))
             .on_action(cx.listener(Self::on_activate))
             .on_action(cx.listener(Self::on_dismiss))
-            .on_action(cx.listener(Self::on_filter_next))
-            .on_action(cx.listener(Self::on_filter_prev))
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_left))
@@ -2480,6 +4014,7 @@ impl Render for Launcher {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .child(card)
+            .children(overlay)
     }
 }
 
@@ -2487,12 +4022,12 @@ impl Render for Launcher {
 // Small presentational helpers
 // ---------------------------------------------------------------------------
 
-/// A keyboard-key hint chip used for shortcuts and in the footer.
+/// A keyboard-key hint chip used for shortcuts and key hints.
 fn kbd(label: impl Into<SharedString>) -> impl IntoElement {
     div()
         .h(px(20.))
         .px(px(6.))
-        .rounded(px(5.))
+        .rounded(px(4.))
         .bg(theme::white(0x0A))
         .border_1()
         .border_color(theme::white(0x12))
@@ -2561,6 +4096,59 @@ fn section_title(title: &str) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_dim())
         .child(title.to_string())
+}
+
+/// Compact action button used by the settings page.
+fn settings_button(
+    id: &'static str,
+    label: String,
+    primary: bool,
+    disabled: bool,
+    action: fn(&mut Launcher, &mut Context<Launcher>),
+    cx: &mut Context<Launcher>,
+) -> kite_sdk::gpui::AnyElement {
+    let mut button = div()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .flex_none()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .border_1()
+        .child(label);
+    if primary {
+        button = button
+            .bg(theme::accent_gradient())
+            .border_color(theme::transparent_border())
+            .text_color(theme::white(0xFF));
+    } else {
+        button = button
+            .bg(theme::white(0x08))
+            .border_color(theme::white(0x14))
+            .text_color(theme::text());
+    }
+    if disabled {
+        button = button.opacity(0.55);
+    } else if primary {
+        button = button
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                action(this, cx)
+            }));
+    } else {
+        button = button
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::white(0x12)))
+            .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                action(this, cx)
+            }));
+    }
+    button.into_any_element()
 }
 
 /// Mouse selection handling for the text input. GPUI calls these on the focused
