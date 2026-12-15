@@ -2,9 +2,12 @@
 ;
 ; Compiled by kite-build-actions (.github/workflows/build-launcher.yml):
 ;
-;   iscc /DMyAppVersion=<version> /DSourceDir=dist\kite-windows-x64 ^
-;        /DOutputDir=dist /DOutputBaseFilename=KiteSetup-<version> ^
-;        [/DIconFile=dist\kite.ico] installer\kite.iss
+;   iscc /DMyAppVersion=<version> /DSourceDir=<repo>\dist\kite-windows-x64 ^
+;        /DOutputDir=<repo>\dist /DOutputBaseFilename=KiteSetup-<version> ^
+;        [/DIconFile=<repo>\dist\kite.ico] installer\kite.iss
+;
+; ISCC resolves relative paths against this script's directory, so SourceDir,
+; OutputDir and IconFile must be absolute.
 ;
 ; The updater runs the generated setup silently:
 ;   KiteSetup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
