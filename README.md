@@ -13,10 +13,13 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
 - **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。
 - **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。
-- **内置示例扩展**：
-  - `mon` — 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
-  - `timer` — 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）。
-- **独立示例扩展 / 模板**：[kite-ext-color](https://github.com/kite-official/kite-ext-color)（色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK、对比度、随机配色、色板）。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。
+- **官方扩展**（均已发布，可直接从商店安装）：
+  - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
+  - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
+  - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — `json` JSON 编辑器（格式化、折叠、去注释、压缩复制、转 XML / TypeScript、JS 路径过滤）；
+  - [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）；
+  - [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 色彩编码转换与查看器，同时是创建新扩展的**模板仓库**。
 
 ## 下载与安装
 
@@ -31,12 +34,9 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 kite.exe
 README.md
 LICENSE
-extensions/
-  kite_ext_focus.dll
-  kite_ext_monitor.dll
 ```
 
-双击 `kite.exe` 运行。也可以把任意扩展 DLL（例如 [kite-ext-color 的 Release](https://github.com/kite-official/kite-ext-color/releases)）放进 `extensions/` 目录或直接放在 `kite.exe` 旁边（`kite_ext_*.dll`），启动器会自动发现；设置 → 扩展 里可以直接从 GitHub 市场（`kite-ext` topic）搜索并安装扩展。
+双击 `kite.exe` 运行。**启动器不内置扩展**：打开 **设置 → 扩展商店** 搜索并安装即可（安装到 `%APPDATA%\Kite\extensions`）；也可以手动把扩展 Release 里的 `kite_ext_*.dll` 放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级的 `extensions/` 目录或 `kite.exe` 旁边，启动器会自动发现。
 
 ### 更新
 
@@ -50,7 +50,7 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | --- | --- |
 | `Alt + Space` | 唤起 / 隐藏面板 |
 | 输入文字 | 搜索应用、设置、扩展；或输入算式实时计算 |
-| 输入扩展关键字 | `mon` 系统监控，`timer` 番茄钟，`color` 色彩转换（安装 kite-ext-color 后）；扩展项排在最前，按 `Enter` 进入 |
+| 输入扩展关键字 | 安装扩展后输入其关键字，例如 `mon` 系统监控、`timer` 番茄钟、`json` JSON 编辑器、`color` 色彩转换；扩展项排在最前，按 `Enter` 进入 |
 | `↑` / `↓` | 选择结果 |
 | `Enter` | 打开选中项 / 进入扩展自定义界面；计算器模式下复制结果 |
 | `Tab` / `Shift + Tab` | 切换分类筛选 |
@@ -89,10 +89,10 @@ cargo build --release --workspace
 ```powershell
 python tools/package.py `
   --launcher target/release/kite.exe `
-  --extension target/release/kite_ext_focus.dll `
-  --extension target/release/kite_ext_monitor.dll `
   --output dist/kite-windows-x64.zip
 ```
+
+发布包只含启动器本身，扩展全部外置、通过扩展商店安装。
 
 ### CI
 
@@ -109,12 +109,12 @@ python tools/package.py `
 2. 修改 `Cargo.toml` 的包名（决定 DLL 文件名，例如 `kite-ext-color` → `kite_ext_color.dll`）；
 3. 修改 `src/lib.rs`：实现 `Extension` trait（`new` + `render`），在 `export_extension!` 里声明 `id`、`name`、`icon`、`accent` 和命令的 `keyword` / `keywords` / `title` 等；`icon` 现在推荐填内嵌 SVG 资源路径（如 `icons/palette.svg`、`icons/timer.svg`、`icons/monitor.svg`），启动器会以对应强调色绘制，填单个字符则退化为文字字形图标；
 4. 推送代码或标签 `v*`，仓库自带的 `.github/workflows/release.yml` 会调用 `kite-build-actions` 的 `build-extension.yml`：
-   - 检出指定 `kite_ref`（模板默认 `v0.2.0`）的 Kite 工作区；
+   - 检出指定 `kite_ref` 的 Kite 工作区（与你要搭配的启动器版本一致）；
    - 把你的仓库拷入 `kite/extensions/ext-under-test`；
    - 用固定工具链执行测试、编译 `cdylib`，打包 `<包名>-windows-x64.zip`（内含 DLL）；
    - 上传 Actions 工件，标签触发时创建 GitHub Release 并附带 zip。
 
-自己使用：下载扩展 Release 的 zip，把 DLL 放进 Kite 的 `extensions/` 目录（或 `kite.exe` 同级），重启 Kite 后输入扩展关键字，扩展项会排在最前，按回车进入其自定义界面；在扩展界面内按 `Ctrl + D` 可分离为独立窗口。
+自己使用：在 Kite 的 **设置 → 扩展商店** 里搜索仓库（需要给仓库打上 `kite-ext` topic）并点击「安装」，或下载扩展 Release 的 zip 后把 DLL 放进 `%APPDATA%\Kite\extensions`；重启 Kite 后输入扩展关键字，扩展项会排在最前，按回车进入其自定义界面；在扩展界面内按 `Ctrl + D` 可分离为独立窗口。
 
 ### SDK 能力概览
 
@@ -155,9 +155,6 @@ crates/
                   （hitkit.rs：无边框缩放 / 拖动 / 置顶 / 窗口图标 / 零边框
                   WM_NCCALCSIZE）、真实图标提取（icons.rs）、独立窗口（detached.rs）、
                   GitHub 扩展市场（market.rs）、更新检查与安装（update.rs）
-extensions/
-  kite-ext-focus/   番茄钟示例扩展（cdylib）
-  kite-ext-monitor/ 系统监控示例扩展（cdylib）
 assets/
   icons/         内嵌 SVG 图标（应用设置 / 系统工具 / 扩展 / 窗口按钮）
   icon.png       应用图标（窗口 / 任务栏 / 托盘，64×64 PNG）
@@ -174,9 +171,13 @@ installer/
 独立仓库：
 
 - [kite-build-actions](https://github.com/kite-official/kite-build-actions) — 可复用构建工作流；
-- [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 模板仓库 + 色彩转换示例扩展；
+- [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 模板仓库 + 色彩转换扩展；
 - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — JSON 编辑器扩展（格式化、折叠、去注释、压缩复制、转 XML / TypeScript、JS 路径过滤）；
-- [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手扩展（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）。
+- [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手扩展（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）；
+- [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 番茄钟扩展；
+- [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 系统监控扩展。
+
+本仓库的 `extensions/` 目录只用于本地开发时检出各个扩展仓库（已在 `.gitignore` 中忽略），发布包不包含任何扩展。
 
 ## 许可
 

@@ -2,7 +2,7 @@
 """Assemble the Windows release package for Kite.
 
 Usage:
-    python tools/package.py --launcher path/to/kite.exe --extension path/to/a.dll \
+    python tools/package.py --launcher path/to/kite.exe \
         --output dist/kite-windows-x64.zip
 
 Produces an unpacked directory and a zip with the layout:
@@ -10,10 +10,10 @@ Produces an unpacked directory and a zip with the layout:
     kite.exe
     README.md
     LICENSE
-    extensions/
-      kite_ext_focus.dll
-      kite_ext_monitor.dll
-      ...
+
+Release builds ship **no extensions**: every extension lives in its own
+repository and is installed from 设置 → 扩展商店. ``--extension`` is still
+supported for local experiments and appends ``extensions/<name>.dll`` entries.
 
 ``--output dist/kite-windows-x64.zip`` writes ``dist/kite-windows-x64.zip`` and
 the unpacked folder ``dist/kite-windows-x64/``.

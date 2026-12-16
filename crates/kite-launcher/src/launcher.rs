@@ -5,7 +5,7 @@ use crate::actions;
 use crate::detached::{DetachedExtension, DetachedMeta};
 use crate::hitkit;
 use crate::icons::AppIcons;
-use crate::input_element::{self, ExtensionInputElement, InputElement, MarketSearchElement};
+use crate::input_element::{self, ExtensionInputElement, InputElement, SettingsSearchElement};
 use crate::market;
 use crate::plugins::{self, LoadedExtension};
 use crate::settings::{self, AppSettings};
@@ -133,7 +133,19 @@ impl Default for MarketState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
+    /// 扩展管理：已安装的扩展
     Extensions,
+    /// 扩展商店：GitHub `kite-ext` 主题仓库
+    Market,
+}
+
+/// Which settings search box a keystroke / IME event belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SettingsField {
+    /// 扩展管理（已安装扩展）搜索框
+    Installed,
+    /// 扩展商店搜索框
+    Market,
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +227,12 @@ pub struct Launcher {
     pub(crate) market_marked_range: Option<Range<usize>>,
     /// Bounds of the marketplace search field, for IME candidate placement.
     pub(crate) market_last_bounds: Option<Bounds<kite_sdk::gpui::Pixels>>,
+    /// Filter text of the installed-extensions search box (settings → 扩展管理).
+    pub(crate) installed_query: String,
+    /// IME composition range inside `installed_query`.
+    pub(crate) installed_marked_range: Option<Range<usize>>,
+    /// Bounds of the installed-extensions search field.
+    pub(crate) installed_last_bounds: Option<Bounds<kite_sdk::gpui::Pixels>>,
 
     // --- Search state ---
     all_items: Vec<SearchItem>,
@@ -254,6 +272,8 @@ pub struct Launcher {
     settings_scroll: ScrollHandle,
     /// Whether keystrokes are routed to the marketplace search box.
     market_search_focused: bool,
+    /// Whether keystrokes are routed to the installed-extensions search box.
+    installed_search_focused: bool,
     tray_error: Option<String>,
     _tray: Option<TrayIcon>,
     _window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
@@ -419,6 +439,9 @@ impl Launcher {
             last_bounds: None,
             market_marked_range: None,
             market_last_bounds: None,
+            installed_query: String::new(),
+            installed_marked_range: None,
+            installed_last_bounds: None,
             all_items,
             app_count,
             results: Vec::new(),
@@ -446,6 +469,7 @@ impl Launcher {
             settings_tab: SettingsTab::General,
             settings_scroll: ScrollHandle::new(),
             market_search_focused: false,
+            installed_search_focused: false,
             tray_error,
             _tray: tray_icon,
             _window_slot: window_slot,
@@ -829,28 +853,94 @@ impl Launcher {
         self.start_market_search(cx, 0);
     }
 
-    pub(crate) fn market_query(&self) -> &str {
-        &self.market.query
-    }
+    // -----------------------------------------------------------------------
+    // Settings search boxes (扩展管理 / 扩展商店)
+    // -----------------------------------------------------------------------
 
-    pub(crate) fn market_search_is_focused(&self) -> bool {
-        self.market_search_focused
-    }
-
-    pub(crate) fn focus_market_search(&mut self, cx: &mut Context<Self>) {
-        if !self.market_search_focused {
-            self.market_search_focused = true;
-            cx.notify();
+    /// The search box that currently receives keystrokes, if any.
+    fn active_settings_field(&self) -> Option<SettingsField> {
+        if !self.settings_open {
+            return None;
+        }
+        match self.settings_tab {
+            SettingsTab::Extensions if self.installed_search_focused => Some(SettingsField::Installed),
+            SettingsTab::Market if self.market_search_focused => Some(SettingsField::Market),
+            _ => None,
         }
     }
 
-    /// Type into the marketplace search box. `mark` is true for IME preedit
+    pub(crate) fn settings_query(&self, field: SettingsField) -> &str {
+        match field {
+            SettingsField::Market => &self.market.query,
+            SettingsField::Installed => &self.installed_query,
+        }
+    }
+
+    pub(crate) fn settings_search_focused(&self, field: SettingsField) -> bool {
+        match field {
+            SettingsField::Market => self.market_search_focused,
+            SettingsField::Installed => self.installed_search_focused,
+        }
+    }
+
+    pub(crate) fn focus_settings_search(&mut self, field: SettingsField, cx: &mut Context<Self>) {
+        let (market, installed) = match field {
+            SettingsField::Market => (true, false),
+            SettingsField::Installed => (false, true),
+        };
+        if self.market_search_focused == market && self.installed_search_focused == installed {
+            return;
+        }
+        self.market_search_focused = market;
+        self.installed_search_focused = installed;
+        cx.notify();
+    }
+
+    pub(crate) fn set_settings_search_bounds(
+        &mut self,
+        field: SettingsField,
+        bounds: Bounds<kite_sdk::gpui::Pixels>,
+    ) {
+        match field {
+            SettingsField::Market => self.market_last_bounds = Some(bounds),
+            SettingsField::Installed => self.installed_last_bounds = Some(bounds),
+        }
+    }
+
+    fn settings_marked_range(&self, field: SettingsField) -> Option<Range<usize>> {
+        match field {
+            SettingsField::Market => self.market_marked_range.clone(),
+            SettingsField::Installed => self.installed_marked_range.clone(),
+        }
+    }
+
+    fn take_settings_marked_range(&mut self, field: SettingsField) -> Option<Range<usize>> {
+        match field {
+            SettingsField::Market => self.market_marked_range.take(),
+            SettingsField::Installed => self.installed_marked_range.take(),
+        }
+    }
+
+    fn set_settings_marked_range(&mut self, field: SettingsField, range: Option<Range<usize>>) {
+        match field {
+            SettingsField::Market => self.market_marked_range = range,
+            SettingsField::Installed => self.installed_marked_range = range,
+        }
+    }
+
+    /// Type into a settings search box. `mark` is true for IME preedit
     /// updates, which replace the previous composition range instead of being
     /// appended (otherwise every pinyin update would be duplicated).
-    fn replace_market_query(&mut self, new_text: &str, mark: bool, cx: &mut Context<Self>) {
+    fn replace_settings_query(
+        &mut self,
+        field: SettingsField,
+        new_text: &str,
+        mark: bool,
+        cx: &mut Context<Self>,
+    ) {
         let sanitized = new_text.replace(['\n', '\r', '\t'], " ");
-        let current = self.market.query.clone();
-        let (mut start, mut end) = match self.market_marked_range.clone() {
+        let current = self.settings_query(field).to_string();
+        let (mut start, mut end) = match self.settings_marked_range(field) {
             Some(range) => (range.start.min(current.len()), range.end.min(current.len())),
             None => (current.len(), current.len()),
         };
@@ -868,21 +958,36 @@ impl Launcher {
         if query.chars().count() > 60 {
             query = query.chars().take(60).collect();
         }
-        self.market_marked_range = if mark && !sanitized.is_empty() {
-            Some(start..start + sanitized.len())
-        } else {
-            None
-        };
-        self.set_market_query(query, cx);
+        self.set_settings_marked_range(
+            field,
+            if mark && !sanitized.is_empty() {
+                Some(start..start + sanitized.len())
+            } else {
+                None
+            },
+        );
+        self.set_settings_query(field, query, cx);
     }
 
-    fn set_market_query(&mut self, query: String, cx: &mut Context<Self>) {
-        if self.market.query == query {
-            return;
+    fn set_settings_query(&mut self, field: SettingsField, query: String, cx: &mut Context<Self>) {
+        match field {
+            SettingsField::Market => {
+                if self.market.query == query {
+                    return;
+                }
+                self.market.query = query;
+                self.settings_scroll.scroll_to_item(0);
+                self.start_market_search(cx, 420);
+            }
+            SettingsField::Installed => {
+                if self.installed_query == query {
+                    return;
+                }
+                self.installed_query = query;
+                self.settings_scroll.scroll_to_item(0);
+                cx.notify();
+            }
         }
-        self.market.query = query;
-        self.settings_scroll.scroll_to_item(0);
-        self.start_market_search(cx, 420);
     }
 
     fn set_market_sort(&mut self, sort: market::MarketSort, cx: &mut Context<Self>) {
@@ -956,8 +1061,9 @@ impl Launcher {
         }
         self.settings_tab = tab;
         self.settings_scroll.scroll_to_item(0);
-        self.market_search_focused = tab == SettingsTab::Extensions;
-        if tab == SettingsTab::Extensions && !self.market.loaded && !self.market.loading {
+        self.installed_search_focused = tab == SettingsTab::Extensions;
+        self.market_search_focused = tab == SettingsTab::Market;
+        if tab == SettingsTab::Market && !self.market.loaded && !self.market.loading {
             self.refresh_market(cx);
         }
         cx.notify();
@@ -1290,6 +1396,7 @@ impl Launcher {
         self.settings_open = false;
         self.settings_tab = SettingsTab::General;
         self.market_search_focused = false;
+        self.installed_search_focused = false;
         self.cursor = 0;
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -1356,6 +1463,7 @@ impl Launcher {
         self.settings_open = true;
         self.settings_tab = SettingsTab::General;
         self.market_search_focused = false;
+        self.installed_search_focused = false;
         self.size_dirty = true;
         if !self.market.loaded && !self.market.loading {
             self.refresh_market(cx);
@@ -1369,6 +1477,7 @@ impl Launcher {
         }
         self.settings_open = false;
         self.market_search_focused = false;
+        self.installed_search_focused = false;
         self.notice = None;
         self.size_dirty = true;
         self.refocus_requested = true;
@@ -1735,19 +1844,19 @@ impl Launcher {
 
     fn on_backspace(&mut self, _: &actions::Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
-                if let Some(range) = self.market_marked_range.take() {
-                    let current = self.market.query.clone();
+            if let Some(field) = self.active_settings_field() {
+                if let Some(range) = self.take_settings_marked_range(field) {
+                    let current = self.settings_query(field).to_string();
                     let start = range.start.min(current.len());
                     let end = range.end.min(current.len()).max(start);
                     let mut query = String::new();
                     query.push_str(&current[..start]);
                     query.push_str(&current[end..]);
-                    self.set_market_query(query, cx);
+                    self.set_settings_query(field, query, cx);
                 } else {
-                    let mut query = self.market.query.clone();
+                    let mut query = self.settings_query(field).to_string();
                     if query.pop().is_some() {
-                        self.set_market_query(query, cx);
+                        self.set_settings_query(field, query, cx);
                     }
                 }
             }
@@ -1888,9 +1997,9 @@ impl Launcher {
 
     fn on_paste(&mut self, _: &actions::Paste, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
+            if let Some(field) = self.active_settings_field() {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.replace_market_query(&text, false, cx);
+                    self.replace_settings_query(field, &text, false, cx);
                 }
             }
             return;
@@ -2015,7 +2124,8 @@ impl Launcher {
     fn render_settings(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         match self.settings_tab {
             SettingsTab::General => self.render_settings_general(cx),
-            SettingsTab::Extensions => self.render_settings_extensions(cx),
+            SettingsTab::Extensions => self.render_settings_installed(cx),
+            SettingsTab::Market => self.render_settings_market(cx),
         }
     }
 
@@ -2430,9 +2540,213 @@ impl Launcher {
         )
     }
 
-    fn render_settings_extensions(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let extension_count = self.extensions.len();
+    /// Whether an installed extension matches the filter text (id, name,
+    /// author, description and command keywords, case-insensitive).
+    fn extension_matches_query(&self, index: usize, needle: &str) -> bool {
+        let Some(extension) = self.extensions.get(index) else {
+            return false;
+        };
+        if needle.is_empty() {
+            return true;
+        }
+        let descriptor = extension.descriptor;
+        let mut haystack = format!(
+            "{} {} {} {}",
+            descriptor.id(),
+            descriptor.name(),
+            descriptor.author(),
+            descriptor.description()
+        );
+        for command in &extension.commands {
+            haystack.push(' ');
+            haystack.push_str(&command.keyword);
+            haystack.push(' ');
+            haystack.push_str(&command.title);
+            for alias in &command.keywords {
+                haystack.push(' ');
+                haystack.push_str(alias);
+            }
+        }
+        haystack.to_lowercase().contains(needle)
+    }
 
+    /// Search box shared by 扩展管理 and 扩展商店.
+    fn settings_search_box(
+        &self,
+        field: SettingsField,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> kite_sdk::gpui::AnyElement {
+        let focused = self.settings_search_focused(field);
+        let query = self.settings_query(field).to_string();
+        let (box_id, clear_id) = match field {
+            SettingsField::Installed => ("installed-search", "installed-search-clear"),
+            SettingsField::Market => ("market-search", "market-search-clear"),
+        };
+        let clear_button = if query.is_empty() {
+            div().size(px(0.)).into_any_element()
+        } else {
+            div()
+                .id(clear_id)
+                .size(px(20.))
+                .flex_none()
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::white(0x18)))
+                .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                    this.set_settings_query(field, String::new(), cx);
+                }))
+                .child(svg().path("icons/close.svg").size(px(10.)).text_color(theme::text_muted()))
+                .into_any_element()
+        };
+        div()
+            .id(box_id)
+            .w_full()
+            .h(px(34.))
+            .flex_none()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .cursor_pointer()
+            .bg(theme::white(0x08))
+            .border_1()
+            .border_color(if focused {
+                theme::tint(theme::ACCENT, 0x55)
+            } else {
+                theme::white(0x10)
+            })
+            .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                this.focus_settings_search(field, cx);
+            }))
+            .child(svg().path("icons/search.svg").size(px(14.)).text_color(theme::text_dim()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(SettingsSearchElement {
+                        launcher: cx.entity(),
+                        field,
+                        placeholder,
+                    }),
+            )
+            .child(clear_button)
+            .into_any_element()
+    }
+
+    // ---- 扩展管理（已安装扩展） -------------------------------------------
+
+    fn render_settings_installed(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let extension_count = self.extensions.len();
+        let query = self.installed_query.clone();
+        let needle = query.trim().to_lowercase();
+
+        let mut rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        let mut matched = 0usize;
+        for index in 0..extension_count {
+            if !self.extension_matches_query(index, &needle) {
+                continue;
+            }
+            matched += 1;
+            if let Some(row) = self.render_extension_row(index, cx) {
+                rows.push(row);
+            }
+        }
+        for error in &self.extension_errors {
+            rows.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .bg(theme::tint(theme::WARN, 0x14))
+                    .border_1()
+                    .border_color(theme::tint(theme::WARN, 0x40))
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::WARN))
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        if extension_count == 0 && rows.is_empty() {
+            rows.push(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme::text_dim())
+                    .child("未发现扩展。到「扩展商店」安装，或将扩展 DLL 放入 %APPDATA%\\Kite\\extensions。")
+                    .into_any_element(),
+            );
+        } else if matched == 0 && !needle.is_empty() {
+            rows.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .px(px(12.))
+                    .py(px(14.))
+                    .bg(theme::white(0x04))
+                    .border_1()
+                    .border_color(theme::white(0x0A))
+                    .text_size(px(11.5))
+                    .text_color(theme::text_muted())
+                    .child(format!("没有找到与“{}”匹配的已安装扩展", query.trim()))
+                    .into_any_element(),
+            );
+        }
+
+        let count_label = if needle.is_empty() {
+            format!("已安装 {extension_count} 个扩展")
+        } else {
+            format!("匹配 {matched} / {extension_count} 个扩展")
+        };
+        let search_box = self.settings_search_box(
+            SettingsField::Installed,
+            "搜索已安装的扩展（名称、关键字、作者）",
+            cx,
+        );
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .px(px(20.))
+            .pb(px(12.))
+            .child(search_box)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_dim())
+                            .child("扩展管理"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme::text_dim())
+                            .child(count_label),
+                    ),
+            )
+            .children(rows);
+        self.render_settings_scroll(content)
+    }
+
+    // ---- 扩展商店（GitHub topic: kite-ext） -------------------------------
+
+    fn render_settings_market(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         // ---- Infinite scroll: request the next page when close to the bottom.
         {
             let offset_y = self.settings_scroll.offset().y;
@@ -2449,40 +2763,6 @@ impl Launcher {
             }
         }
 
-        let mut extension_rows: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
-        for index in 0..extension_count {
-            if let Some(row) = self.render_extension_row(index, cx) {
-                extension_rows.push(row);
-            }
-        }
-        for error in &self.extension_errors {
-            extension_rows.push(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .rounded(px(8.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .bg(theme::tint(theme::WARN, 0x14))
-                    .border_1()
-                    .border_color(theme::tint(theme::WARN, 0x40))
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme::WARN))
-                    .child(error.clone())
-                    .into_any_element(),
-            );
-        }
-        if extension_count == 0 && extension_rows.is_empty() {
-            extension_rows.push(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme::text_dim())
-                    .child("未发现扩展。从下方扩展商店安装，或将扩展 DLL 放入 %APPDATA%\\Kite\\extensions。")
-                    .into_any_element(),
-            );
-        }
-
-        // ---- GitHub extension marketplace (topic: kite-ext) ----
         let market_sort = self.market.sort;
         let market_query = self.market.query.clone();
         let market_loading = self.market.loading;
@@ -2492,61 +2772,14 @@ impl Launcher {
         let market_repos = self.market.repos.clone();
         let market_total = self.market.total_count;
         let market_has_more = self.market.has_more;
-        let search_focused = self.market_search_focused;
         let busy_repo = self.market.busy_repo.clone();
         let any_busy = busy_repo.is_some();
 
-        // Search box
-        let clear_button = if market_query.is_empty() {
-            div().size(px(0.)).into_any_element()
-        } else {
-            div()
-                .id("market-search-clear")
-                .size(px(20.))
-                .flex_none()
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::white(0x18)))
-                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                    this.set_market_query(String::new(), cx);
-                }))
-                .child(svg().path("icons/close.svg").size(px(10.)).text_color(theme::text_muted()))
-                .into_any_element()
-        };
-        let search_box = div()
-            .id("market-search")
-            .w_full()
-            .h(px(34.))
-            .flex_none()
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .cursor_pointer()
-            .bg(theme::white(0x08))
-            .border_1()
-            .border_color(if search_focused { theme::tint(theme::ACCENT, 0x55) } else { theme::white(0x10) })
-            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                if !this.market_search_focused {
-                    this.market_search_focused = true;
-                    cx.notify();
-                }
-            }))
-            .child(svg().path("icons/search.svg").size(px(14.)).text_color(theme::text_dim()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .child(MarketSearchElement {
-                        launcher: cx.entity(),
-                    }),
-            )
-            .child(clear_button);
+        let search_box = self.settings_search_box(
+            SettingsField::Market,
+            "搜索扩展（名称、描述、作者）",
+            cx,
+        );
 
         let mut sort_chips: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
         for (option, chip_id) in [
@@ -2947,8 +3180,6 @@ impl Launcher {
             .w_full()
             .px(px(20.))
             .pb(px(12.))
-            .child(section_title(format!("已安装的扩展（{extension_count}）").as_str()))
-            .children(extension_rows)
             .child(market_heading)
             .child(search_box)
             .children(market_rows);
@@ -3030,8 +3261,9 @@ impl Launcher {
             (
                 SettingsTab::Extensions,
                 "settings-tab-extensions",
-                format!("扩展 {extension_count}"),
+                format!("扩展管理 {extension_count}"),
             ),
+            (SettingsTab::Market, "settings-tab-market", "扩展商店".to_string()),
         ] {
             let active = tab == active_tab;
             tabs.push(
@@ -3673,9 +3905,13 @@ impl EntityInputHandler for Launcher {
             return Some(String::new());
         }
         if self.settings_open {
-            let len = self.market.query.encode_utf16().count();
+            let query = self
+                .active_settings_field()
+                .map(|field| self.settings_query(field).to_string())
+                .unwrap_or_default();
+            let len = query.encode_utf16().count();
             actual_range.replace(0..len);
-            return Some(self.market.query.clone());
+            return Some(query);
         }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
@@ -3695,7 +3931,10 @@ impl EntityInputHandler for Launcher {
             });
         }
         if self.settings_open {
-            let len = self.market.query.encode_utf16().count();
+            let len = self
+                .active_settings_field()
+                .map(|field| self.settings_query(field).encode_utf16().count())
+                .unwrap_or(0);
             return Some(UTF16Selection {
                 range: len..len,
                 reversed: false,
@@ -3727,7 +3966,11 @@ impl EntityInputHandler for Launcher {
             return Some(0);
         }
         if self.settings_open {
-            return Some(self.market.query.encode_utf16().count());
+            let len = self
+                .active_settings_field()
+                .map(|field| self.settings_query(field).encode_utf16().count())
+                .unwrap_or(0);
+            return Some(len);
         }
         Some(self.content.encode_utf16().count())
     }
@@ -3737,8 +3980,9 @@ impl EntityInputHandler for Launcher {
             return None;
         }
         if self.settings_open {
-            let range = self.market_marked_range.clone()?;
-            let query = &self.market.query;
+            let field = self.active_settings_field()?;
+            let range = self.settings_marked_range(field)?;
+            let query = self.settings_query(field);
             let start = query[..range.start.min(query.len())].encode_utf16().count();
             let end = start
                 + query[range.start.min(query.len())..range.end.min(query.len())]
@@ -3756,8 +4000,10 @@ impl EntityInputHandler for Launcher {
             return;
         }
         if self.settings_open {
-            if self.market_marked_range.take().is_some() {
-                cx.notify();
+            if let Some(field) = self.active_settings_field() {
+                if self.take_settings_marked_range(field).is_some() {
+                    cx.notify();
+                }
             }
             return;
         }
@@ -3778,8 +4024,8 @@ impl EntityInputHandler for Launcher {
             return;
         }
         if self.settings_open {
-            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
-                self.replace_market_query(new_text, false, cx);
+            if let Some(field) = self.active_settings_field() {
+                self.replace_settings_query(field, new_text, false, cx);
             }
             return;
         }
@@ -3815,8 +4061,10 @@ impl EntityInputHandler for Launcher {
             return;
         }
         if self.settings_open {
-            if self.settings_tab == SettingsTab::Extensions && self.market_search_focused {
-                self.replace_market_query(new_text, false, cx);
+            // IME preedit: replace the previous composition range instead of
+            // appending, so pinyin updates are not duplicated.
+            if let Some(field) = self.active_settings_field() {
+                self.replace_settings_query(field, new_text, true, cx);
             }
             return;
         }
@@ -3865,9 +4113,13 @@ impl EntityInputHandler for Launcher {
             ));
         }
         if self.settings_open {
-            // Marketplace search box: caret sits at the end of the query.
-            let target = self.market_last_bounds?;
-            let query = self.market.query.clone();
+            // Settings search box: the caret sits at the end of the query.
+            let field = self.active_settings_field()?;
+            let target = match field {
+                SettingsField::Market => self.market_last_bounds?,
+                SettingsField::Installed => self.installed_last_bounds?,
+            };
+            let query = self.settings_query(field).to_string();
             let index = utf16_to_byte_offset(&query, range_utf16.end);
             let x = caret_x_for_text(&query, index, px(12.5), window);
             return Some(Bounds::from_corners(

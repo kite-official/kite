@@ -2,10 +2,17 @@
 /dist/
 /.workbuddy/
 /BUI/
-# Local checkout of the kite-ext-color template used while developing
-# examples; its canonical repository is https://github.com/kite-official/kite-ext-color
+# Local checkouts of the extension repositories (each extension lives in its
+# own repository and is installed from 设置 → 扩展商店):
+#   https://github.com/kite-official/kite-ext-color
+#   https://github.com/kite-official/kite-ext-json
+#   https://github.com/kite-official/kite-ext-codehelper
+#   https://github.com/kite-official/kite-ext-focus
+#   https://github.com/kite-official/kite-ext-monitor
 /extensions/kite-ext-color/
 /extensions/kite-ext-json/
 /extensions/kite-ext-codehelper/
+/extensions/kite-ext-focus/
+/extensions/kite-ext-monitor/
 *.log
 *.zip

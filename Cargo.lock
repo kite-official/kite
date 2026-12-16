@@ -2476,7 +2476,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-channel",
  "pinyin",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ext-focus"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "kite-sdk",
 ]
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ext-monitor"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "kite-sdk",
  "sysinfo 0.40.5",
@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "kite-launcher"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-channel",
  "gpui",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "kite-sdk"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gpui",
 ]

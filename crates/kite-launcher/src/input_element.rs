@@ -5,7 +5,7 @@
 //! Adapted from GPUI's official `input.rs` example, trimmed down for a
 //! single-line search field at the root of the launcher view.
 
-use crate::launcher::Launcher;
+use crate::launcher::{Launcher, SettingsField};
 use crate::theme;
 use kite_sdk::gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, InspectorElementId,
@@ -313,24 +313,26 @@ fn line_cursor_cache(
 }
 
 // ---------------------------------------------------------------------------
-// Marketplace search field (settings → Extensions tab)
+// Settings search fields (settings → 扩展管理 / 扩展商店)
 // ---------------------------------------------------------------------------
 
-/// Single-line text field for the extension marketplace search. Registers the
+/// Single-line text field for the settings search boxes. Registers the
 /// launcher as the window's text input handler while rendered so keystrokes
-/// and IME commits are routed to `Launcher::append_market_query`.
-pub struct MarketSearchElement {
+/// and IME commits are routed to the field's query.
+pub struct SettingsSearchElement {
     pub launcher: Entity<Launcher>,
+    pub field: SettingsField,
+    pub placeholder: &'static str,
 }
 
-pub struct MarketSearchPrepaint {
+pub struct SettingsSearchPrepaint {
     pub line: Option<ShapedLine>,
     pub cursor: Option<PaintQuad>,
 }
 
-impl Element for MarketSearchElement {
+impl Element for SettingsSearchElement {
     type RequestLayoutState = ();
-    type PrepaintState = MarketSearchPrepaint;
+    type PrepaintState = SettingsSearchPrepaint;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -363,15 +365,12 @@ impl Element for MarketSearchElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.launcher.read(cx);
-        let query = input.market_query().to_string();
-        let focused = input.market_search_is_focused();
+        let query = input.settings_query(self.field).to_string();
+        let focused = input.settings_search_focused(self.field);
         let style = window.text_style();
         let font_size = px(12.5);
         let (display_text, color): (String, Hsla) = if query.is_empty() {
-            (
-                "搜索扩展（名称、描述、作者）".to_string(),
-                theme::text_dim().into(),
-            )
+            (self.placeholder.to_string(), theme::text_dim().into())
         } else {
             (query.clone(), theme::text().into())
         };
@@ -398,7 +397,7 @@ impl Element for MarketSearchElement {
         } else {
             None
         };
-        MarketSearchPrepaint {
+        SettingsSearchPrepaint {
             line: Some(line),
             cursor,
         }
@@ -416,12 +415,13 @@ impl Element for MarketSearchElement {
     ) {
         let focus_handle = self.launcher.read(cx).focus_handle.clone();
         let launcher = self.launcher.clone();
+        let field = self.field;
         let focus_for_down = focus_handle.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble() && bounds.contains(&event.position) {
                 window.focus(&focus_for_down, cx);
                 let _ = launcher.update(cx, |launcher, cx| {
-                    launcher.focus_market_search(cx);
+                    launcher.focus_settings_search(field, cx);
                 });
             }
         });
@@ -431,9 +431,9 @@ impl Element for MarketSearchElement {
             cx,
         );
         // Cache the field bounds so the IME candidate window can be placed
-        // next to the marketplace query caret.
+        // next to the query caret.
         self.launcher.update(cx, |input, _| {
-            input.market_last_bounds = Some(bounds);
+            input.set_settings_search_bounds(field, bounds);
         });
         if let Some(cursor) = prepaint.cursor.take() {
             window.paint_quad(cursor);
