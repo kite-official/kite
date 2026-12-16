@@ -1,10 +1,14 @@
 [workspace]
 resolver = "3"
-# Any crate placed under `crates/` or `extensions/` joins the workspace. This
-# lets the extension build workflow drop an extension checkout into
-# `extensions/<name>` and build it with the exact same dependencies, profile
-# and compiler as the launcher.
-members = ["crates/*", "extensions/*"]
+# The launcher workspace only contains `crates/*`. Extensions live in their own
+# repositories (see README.md) and are installed from 设置 → 扩展商店, so a fresh
+# clone has no `extensions/` directory at all — a `extensions/*` member glob
+# would make every cargo command fail. Local checkouts under `extensions/` stay
+# out of this workspace (`exclude`) and build as standalone crates; the
+# extension build workflow stages an extension into `extensions/ext-under-test`
+# and registers it as an explicit member before building it here.
+members = ["crates/*"]
+exclude = ["extensions"]
 
 [workspace.package]
 version = "0.3.1"
