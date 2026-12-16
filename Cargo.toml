@@ -8,7 +8,11 @@ resolver = "3"
 # extension build workflow stages an extension into `extensions/ext-under-test`
 # and registers it as an explicit member before building it here.
 members = ["crates/*"]
-exclude = ["extensions"]
+exclude = ["extensions", "vendor/gpui"]
+
+# Unify gpui_platform's crates.io gpui dependency with the patched copy.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
 
 [workspace.package]
 version = "0.3.1"
@@ -16,7 +20,10 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+# Patched 0.3.0: exposes `App::element_arena_handle` so extension DLLs, which
+# each statically link their own gpui copy, can allocate elements into the
+# launcher's cleared-per-draw arena instead of their never-cleared fallback.
+gpui = { path = "vendor/gpui", default-features = false, features = ["font-kit"] }
 gpui_platform = "=0.3.0"
 kite-core = { path = "crates/kite-core" }
 kite-sdk = { path = "crates/kite-sdk" }

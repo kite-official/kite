@@ -120,9 +120,11 @@ fn main() {
             let bounds = cx
                 .primary_display()
                 .map(|display| {
+                    // Start centered on the work area; every later summon
+                    // re-centers on the monitor under the cursor.
                     let visible = display.visible_bounds();
                     let x = visible.origin.x + (visible.size.width - px(WIN_W)) / 2.0;
-                    let y = visible.origin.y + px(92.0);
+                    let y = visible.origin.y + (visible.size.height - px(WIN_H_COMPACT)) / 2.0;
                     Bounds::new(point(x, y), size(px(WIN_W), px(WIN_H_COMPACT)))
                 })
                 .unwrap_or_else(|| {

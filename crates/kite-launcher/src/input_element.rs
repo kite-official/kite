@@ -8,10 +8,18 @@
 use crate::launcher::{Launcher, SettingsField};
 use crate::theme;
 use kite_sdk::gpui::{
-    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, InspectorElementId,
-    Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, ShapedLine, Style,
-    TextRun, UnderlineStyle, Window, fill, point, px, relative, rgba, size,
+    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    InspectorElementId, Hsla, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, PaintQuad, Pixels, ScrollDelta, ScrollEvent, ShapedLine,
+    Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, rgba, size,
 };
+use kite_sdk::{
+    MODIFIER_ALT, MODIFIER_CONTROL, MODIFIER_FUNCTION, MODIFIER_PLATFORM, MODIFIER_SHIFT,
+    MOUSE_BUTTON_BACK, MOUSE_BUTTON_FORWARD, MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE,
+    MOUSE_BUTTON_RIGHT, MOUSE_DOWN, MOUSE_FLAG_FIRST_MOUSE, MOUSE_FLAG_PRESSED,
+    MOUSE_FLAG_SCROLL_LINES, MOUSE_MOVE, MOUSE_SCROLL, MOUSE_UP, MouseEventPayload,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct InputElement {
     pub launcher: Entity<Launcher>,
@@ -43,9 +51,146 @@ pub const INPUT_ENTER: u32 = 15;
 /// Invisible strip rendered above an active extension view. Its only job is to
 /// keep the launcher registered as the window's text input handler (and keep
 /// the launcher focus handle focused) so typed characters, IME commits and
-/// key actions can be forwarded to the extension DLL.
+/// key actions can be forwarded to the extension DLL. It also forwards mouse
+/// events, which the DLL has to re-dispatch itself (see [`MouseEventPayload`]).
 pub struct ExtensionInputElement {
     pub launcher: Entity<Launcher>,
+}
+
+/// True while an event forwarded by us is being re-dispatched inside the DLL,
+/// so the listeners below do not forward it a second time.
+static FORWARDING_MOUSE: AtomicBool = AtomicBool::new(false);
+
+struct ForwardingGuard;
+
+impl Drop for ForwardingGuard {
+    fn drop(&mut self) {
+        FORWARDING_MOUSE.store(false, Ordering::SeqCst);
+    }
+}
+
+fn modifier_bits(modifiers: &Modifiers) -> u32 {
+    let mut bits = 0;
+    if modifiers.control {
+        bits |= MODIFIER_CONTROL;
+    }
+    if modifiers.alt {
+        bits |= MODIFIER_ALT;
+    }
+    if modifiers.shift {
+        bits |= MODIFIER_SHIFT;
+    }
+    if modifiers.platform {
+        bits |= MODIFIER_PLATFORM;
+    }
+    if modifiers.function {
+        bits |= MODIFIER_FUNCTION;
+    }
+    bits
+}
+
+fn button_code(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => MOUSE_BUTTON_LEFT,
+        MouseButton::Right => MOUSE_BUTTON_RIGHT,
+        MouseButton::Middle => MOUSE_BUTTON_MIDDLE,
+        MouseButton::Navigate(NavigationDirection::Back) => MOUSE_BUTTON_BACK,
+        MouseButton::Navigate(NavigationDirection::Forward) => MOUSE_BUTTON_FORWARD,
+    }
+}
+
+fn move_payload(event: &MouseMoveEvent) -> MouseEventPayload {
+    MouseEventPayload {
+        kind: MOUSE_MOVE,
+        button: event.pressed_button.map(button_code).unwrap_or(0),
+        modifiers: modifier_bits(&event.modifiers),
+        click_count: 0,
+        flags: if event.pressed_button.is_some() {
+            MOUSE_FLAG_PRESSED
+        } else {
+            0
+        },
+        x: event.position.x.as_f32(),
+        y: event.position.y.as_f32(),
+        delta_x: 0.,
+        delta_y: 0.,
+    }
+}
+
+fn down_payload(event: &MouseDownEvent) -> MouseEventPayload {
+    MouseEventPayload {
+        kind: MOUSE_DOWN,
+        button: button_code(event.button),
+        modifiers: modifier_bits(&event.modifiers),
+        click_count: event.click_count as u32,
+        flags: if event.first_mouse {
+            MOUSE_FLAG_FIRST_MOUSE
+        } else {
+            0
+        },
+        x: event.position.x.as_f32(),
+        y: event.position.y.as_f32(),
+        delta_x: 0.,
+        delta_y: 0.,
+    }
+}
+
+fn up_payload(event: &MouseUpEvent) -> MouseEventPayload {
+    MouseEventPayload {
+        kind: MOUSE_UP,
+        button: button_code(event.button),
+        modifiers: modifier_bits(&event.modifiers),
+        click_count: event.click_count as u32,
+        flags: 0,
+        x: event.position.x.as_f32(),
+        y: event.position.y.as_f32(),
+        delta_x: 0.,
+        delta_y: 0.,
+    }
+}
+
+fn scroll_payload(event: &ScrollEvent) -> MouseEventPayload {
+    let (delta_x, delta_y, flags) = match event.delta {
+        ScrollDelta::Pixels(delta) => (delta.x.as_f32(), delta.y.as_f32(), 0),
+        ScrollDelta::Lines(delta) => (delta.x, delta.y, MOUSE_FLAG_SCROLL_LINES),
+    };
+    MouseEventPayload {
+        kind: MOUSE_SCROLL,
+        button: 0,
+        modifiers: modifier_bits(&event.modifiers),
+        click_count: 0,
+        flags,
+        x: event.position.x.as_f32(),
+        y: event.position.y.as_f32(),
+        delta_x,
+        delta_y,
+    }
+}
+
+/// Queue a forwarded event. The dispatch has to happen *after* the launcher's
+/// own dispatch finished: GPUI takes the frame's mouse listeners out of the
+/// rendered frame while dispatching, so a nested dispatch would find none of
+/// the listeners the extension registered.
+fn forward_mouse(
+    launcher: &Entity<Launcher>,
+    payload: MouseEventPayload,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if FORWARDING_MOUSE.load(Ordering::SeqCst) {
+        return;
+    }
+    let launcher = launcher.clone();
+    window.defer(cx, move |window, cx| {
+        let Some(mouse) = launcher.read(cx).extension_mouse_fn() else {
+            return;
+        };
+        FORWARDING_MOUSE.store(true, Ordering::SeqCst);
+        let _guard = ForwardingGuard;
+        // SAFETY: the symbol comes from the loaded extension DLL and takes the
+        // window / app it is handed here.
+        unsafe { mouse(&payload, window, cx) };
+    });
 }
 
 impl Element for ExtensionInputElement {
@@ -101,6 +246,34 @@ impl Element for ExtensionInputElement {
         if !focus_handle.is_focused(window) {
             window.focus(&focus_handle, cx);
         }
+
+        // Mouse events never reach the extension through the launcher's own
+        // dispatch (see `MouseEventPayload`), so hand them over here.
+        let for_move = launcher.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse(&for_move, move_payload(event), window, cx);
+            }
+        });
+        let for_down = launcher.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse(&for_down, down_payload(event), window, cx);
+            }
+        });
+        let for_up = launcher.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse(&for_up, up_payload(event), window, cx);
+            }
+        });
+        let for_scroll = launcher.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse(&for_scroll, scroll_payload(event), window, cx);
+            }
+        });
+
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, launcher),

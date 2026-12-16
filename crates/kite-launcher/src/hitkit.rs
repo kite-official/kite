@@ -9,11 +9,13 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateBitmap, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HGDIOBJ, ScreenToClient,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW, HGDIOBJ, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DefWindowProcW, DestroyIcon, GetClientRect, GetWindowLongPtrW,
+    CreateIconIndirect, DefWindowProcW, DestroyIcon, GetClientRect, GetCursorPos, GetWindowLongPtrW,
     GetWindowRect, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
     ICON_SMALL, ICONINFO, MINMAXINFO, PostMessageW, SPI_SETWORKAREA, SWP_FRAMECHANGED,
@@ -158,6 +160,56 @@ pub fn show_window(window: &Window) {
         unsafe {
             ShowWindowAsync(hwnd, SW_SHOWNA);
         }
+    }
+}
+
+/// Center the window on the work area of the monitor under the cursor.
+///
+/// `expected_height` is the logical (DPI independent) height the window will
+/// have once the launcher re-renders: GPUI applies `Window::resize`
+/// asynchronously and keeps the current origin, so centering on the *current*
+/// height would leave the window off-centre after it shrinks back to the
+/// compact search size.
+pub fn center_on_cursor_monitor(window: &Window, expected_height: f32) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    unsafe {
+        let mut window_rc = RECT::default();
+        if GetWindowRect(hwnd, &mut window_rc) == 0 {
+            return;
+        }
+        let width = window_rc.right - window_rc.left;
+        let dpi = GetDpiForWindow(hwnd);
+        let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+        let height = (expected_height * scale).round() as i32;
+
+        let mut cursor = POINT { x: 0, y: 0 };
+        let monitor: HMONITOR = if GetCursorPos(&mut cursor) != 0 {
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+        };
+        if monitor.is_null() {
+            return;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let work = info.rcWork;
+        let x = work.left + ((work.right - work.left) - width) / 2;
+        let y = work.top + ((work.bottom - work.top) - height) / 2;
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 

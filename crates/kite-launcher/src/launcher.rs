@@ -60,6 +60,10 @@ struct ActiveExtension {
     /// Optional `kite_extension_caret_v1` entry point used to place the IME
     /// candidate window next to the extension's caret.
     caret: Option<plugins::ExtensionCaretFn>,
+    /// Optional `kite_extension_mouse_v1` entry point. The launcher and the
+    /// DLL link separate copies of gpui, so mouse events have to be forwarded
+    /// and re-dispatched inside the DLL for `on_click` handlers to fire.
+    mouse: Option<plugins::ExtensionMouseFn>,
     name: String,
     icon: String,
     accent: u32,
@@ -1131,7 +1135,7 @@ impl Launcher {
                 }
             },
         );
-        let Some((view, input, caret)) = view else {
+        let Some((view, input, caret, mouse)) = view else {
             self.notice = Some(format!("无法打开扩展：{extension_name}"));
             cx.notify();
             return;
@@ -1142,6 +1146,7 @@ impl Launcher {
             view,
             input,
             caret,
+            mouse,
             name: extension_name,
             icon: command_icon,
             accent: command_accent,
@@ -1176,6 +1181,16 @@ impl Launcher {
             input(instance, kind, text.as_ptr(), text.len(), cx);
         }
         true
+    }
+
+    /// The active extension's optional `kite_extension_mouse_v1` entry point.
+    ///
+    /// Mouse events are forwarded instead of being dispatched by the launcher
+    /// because the launcher and the DLL link separate copies of gpui: listeners
+    /// registered inside the DLL never match the launcher's events (their
+    /// `TypeId`s differ), so `on_click` handlers would never fire.
+    pub(crate) fn extension_mouse_fn(&self) -> Option<plugins::ExtensionMouseFn> {
+        self.active_extension.as_ref().and_then(|active| active.mouse)
     }
 
     /// Ask the active extension where its caret is (window logical pixels),
@@ -1420,6 +1435,10 @@ impl Launcher {
         self.size_dirty = true;
         self.recompute();
         self.refocus_requested = true;
+        // Every summon starts centered on the monitor under the cursor. The
+        // window is about to shrink back to the compact search height, so
+        // center for that size instead of the current one.
+        hitkit::center_on_cursor_monitor(window, WIN_H_COMPACT);
         hitkit::show_window(window);
         window.activate_window();
         cx.notify();
@@ -4190,6 +4209,10 @@ impl Render for Launcher {
             if self.start_hidden {
                 self.hidden = true;
                 hitkit::hide_window(window);
+            } else {
+                // Same code path as a later summon: centered on the monitor
+                // under the cursor, on the work area.
+                hitkit::center_on_cursor_monitor(window, WIN_H_COMPACT);
             }
             let subscription = cx.observe_window_activation(window, |this, window, cx| {
                 // Clicking outside the launcher dismisses it, just like a

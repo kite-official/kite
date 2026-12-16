@@ -159,6 +159,11 @@ assets/
   icons/         内嵌 SVG 图标（应用设置 / 系统工具 / 扩展 / 窗口按钮）
   icon.png       应用图标（窗口 / 任务栏 / 托盘，64×64 PNG）
   shaders/       预编译的 GPUI D3D11 着色器（.cso）
+vendor/
+  gpui/          带最小补丁的 gpui 0.3.0（新增 App::element_arena_handle /
+                 ElementArenaHandle::scope）：扩展 DLL 静态链接自己的 gpui，
+                 通过它把元素分配写入启动器的每帧 element arena；否则 DLL 的
+                 thread-local fallback arena 永不清空，扩展视图每渲染一帧就泄漏
 tools/
   compile_shaders.py  用系统 d3dcompiler_47.dll 预编译着色器
   package.py          组装 Windows 发布 zip
