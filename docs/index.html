@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kite — 快得不像话的 Windows 原生启动器</title>
+  <meta name="description" content="Kite 是用 Rust + GPUI 编写的 Windows 原生效率启动器：全局热键唤起、极速搜索应用与设置、带扩展商店的原生扩展系统、DLL 扩展开发，无 WebView、常驻低占用。" />
+  <meta property="og:title" content="Kite — Windows 原生效率启动器" />
+  <meta property="og:description" content="Rust + GPUI 编写，D3D11 直接绘制，无 WebView；支持可配置全局热键、扩展商店与原生 GPUI 扩展。" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="assets/logo.png" alt="Kite 图标" />
+        Kite
+      </a>
+      <nav class="nav-links">
+        <a href="#features">功能</a>
+        <a href="#gallery">截图</a>
+        <a href="#extensions">官方扩展</a>
+        <a href="#develop">开发扩展</a>
+        <a href="#download">下载</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn small ghost" href="https://github.com/kite-official/kite" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn small primary" href="https://github.com/kite-official/kite/releases/latest" target="_blank" rel="noreferrer">下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge"><span class="dot"></span>Windows 10 / 11 x64 · Rust + GPUI · 原生 D3D11 渲染</div>
+          <h1>按下 <span class="kbd">Alt</span> <span class="kbd">Space</span><br />剩下的交给 <span class="gradient-text">Kite</span></h1>
+          <p class="lead">
+            Kite 是一个用 Rust 编写的 Windows 原生效率启动器。搜索应用、系统设置、内置命令，输入算式即时计算，
+            或者通过扩展商店安装原生扩展——番茄钟、JSON 编辑器、系统监控、编码助手……整个界面由 GPUI 直接绘制，<strong>不使用 WebView</strong>，常驻低占用，毫秒级唤起。
+          </p>
+          <div class="hero-actions">
+            <a class="btn primary" href="https://github.com/kite-official/kite/releases/latest" target="_blank" rel="noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              下载最新版本
+            </a>
+            <a class="btn" href="https://github.com/kite-official/kite" target="_blank" rel="noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.25 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              查看源码
+            </a>
+            <a class="btn ghost" href="SKILL.md">开发扩展指南 →</a>
+          </div>
+          <div class="hero-meta">
+            <span>⚡ 原生 D3D11 渲染，无 WebView</span>
+            <span>🧩 原生扩展系统 + 扩展商店</span>
+            <span>🪟 独立窗口与置顶</span>
+          </div>
+        </div>
+        <div class="hero-shot">
+          <div class="shot-frame">
+            <img src="assets/hero-search.png" alt="Kite 主界面搜索预览" width="780" height="514" />
+          </div>
+          <div class="float-chip two">
+            <span class="chip-dot" style="background:#22d3ee"></span>
+            输入 <b>mon</b> → 系统监控
+          </div>
+          <div class="float-chip one">
+            <span class="chip-dot" style="background:#34d399"></span>
+            全局热键可自由配置
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <div class="stats">
+        <div class="stat"><b>~毫秒级</b><span>本地索引，输入即出结果</span></div>
+        <div class="stat"><b>0 WebView</b><span>Rust + GPUI 原生绘制</span></div>
+        <div class="stat"><b>5+ 官方扩展</b><span>插件市场一键安装</span></div>
+        <div class="stat"><b>MIT</b><span>完全开源，可自由扩展</span></div>
+      </div>
+    </div>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Features</div>
+          <h2>为 Windows 打造的轻量启动器</h2>
+          <p>没有 Electron，没有网页壳。Kite 用 Rust 编写、GPUI 渲染，启动快、占用低，并且把扩展能力做成了原生插件。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="icon">⌘</div>
+            <h3>全局热键，自由配置</h3>
+            <p>默认 <b>Alt + Space</b> 全局唤起/隐藏，可在设置页点击「修改」后直接按下新的组合键（如 Ctrl+Shift+Space），支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键与方向键；冲突会即时提示并自动回退。</p>
+          </div>
+          <div class="card">
+            <div class="icon">⌕</div>
+            <h3>极速搜索与中文拼音</h3>
+            <p>开始菜单应用、UWP/商店应用、系统设置页、系统工具与内置命令统一索引。支持中文、英文、全拼与首字母（<code>xianshi</code> / <code>xs</code> → 显示），结合使用频率排序。</p>
+          </div>
+          <div class="card">
+            <div class="icon">🧮</div>
+            <h3>内置计算器与系统工具</h3>
+            <p>直接输入算式（如 <code>12*(3+4)+2</code>）实时显示结果，回车复制到剪贴板；内置 58 个常用设置页、22 个系统工具与常用命令，无需打开开始菜单。</p>
+          </div>
+          <div class="card">
+            <div class="icon">🧩</div>
+            <h3>原生扩展系统</h3>
+            <p>扩展是 Rust 编写的原生 GPUI DLL，不是网页。扩展可提供任意自定义界面、定时任务、剪贴板与鼠标交互；支持 <b>Ctrl + D</b> 分离为独立顶层窗口，可拖动、缩放、置顶。</p>
+          </div>
+          <div class="card">
+            <div class="icon">🛍</div>
+            <h3>扩展商店</h3>
+            <p>启动器不内置任何扩展。在 <b>设置 → 扩展商店</b> 中按 Star / 最近更新浏览 GitHub <code>kite-ext</code> 主题仓库，一键安装到本地；已装扩展可在扩展管理中搜索、启用/禁用、卸载与更新。</p>
+          </div>
+          <div class="card">
+            <div class="icon">🪶</div>
+            <h3>轻量常驻与自动更新</h3>
+            <p>无边框圆角卡片、真实应用图标、系统托盘；可开机自动启动（<code>--hidden</code> 静默驻留托盘）。后台静默检查 GitHub Releases，新版本一键下载安装并重启。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Gallery -->
+    <section id="gallery">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Screenshots</div>
+          <h2>看一眼就懂的界面</h2>
+          <p>全部截图均来自真实运行的 Kite 客户端，没有设计稿或概念图。</p>
+        </div>
+        <div class="gallery">
+          <div class="gallery-item wide">
+            <img src="assets/search-js.png" alt="Kite 主界面：输入 js 同时列出番茄钟、JSON 编辑器等扩展与系统工具" loading="lazy" />
+            <div class="gallery-cap">
+              <b>搜索面板</b>
+              <span>输入任意中英文、拼音或关键字即时过滤；扩展、应用、设置与计算统一呈现，结果按使用频率排序。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/settings-general.png" alt="设置 - 常规：开机自动启动与可配置全局呼出热键" loading="lazy" />
+            <div class="gallery-cap">
+              <b>设置 · 常规</b>
+              <span>全局热键可点击「修改」录制新组合键；开机自启、更新检查一应俱全。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/store.png" alt="设置 - 扩展商店：GitHub topic kite-ext 扩展列表" loading="lazy" />
+            <div class="gallery-cap">
+              <b>设置 · 扩展商店</b>
+              <span>标题栏常驻「插件开发指南」入口；按最热 / 最近更新排序，可搜索、分页加载并一键安装。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/store-empty.png" alt="扩展商店搜索无结果提示，含插件开发指南链接" loading="lazy" />
+            <div class="gallery-cap">
+              <b>搜索无结果？自己做一个</b>
+              <span>没有匹配的扩展时，空结果区域会引导到 SKILL.md 插件开发指南，借助任意 Agent 完成开发。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/json-editor.png" alt="JSON 编辑器扩展界面" loading="lazy" />
+            <div class="gallery-cap">
+              <b>JSON 编辑器扩展</b>
+              <span>原生文本编辑器：语法高亮、代码折叠、去注释、压缩、转 XML / TypeScript 与 JS 路径过滤。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/detached.png" alt="Ctrl + D 分离的独立扩展窗口" loading="lazy" />
+            <div class="gallery-cap">
+              <b>Ctrl + D 独立窗口</b>
+              <span>任意扩展界面都可分离为独立顶层窗口，自带置顶 / 最小化 / 关闭，适合常驻观察。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/monitor.png" alt="系统监控扩展界面" loading="lazy" />
+            <div class="gallery-cap">
+              <b>系统监控扩展 · mon</b>
+              <span>CPU、内存、磁盘、网络速率与占用最高的进程实时刷新，支持暂停与复制报告。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/color.png" alt="色彩转换扩展界面" loading="lazy" />
+            <div class="gallery-cap">
+              <b>色彩转换扩展 · color</b>
+              <span>HEX / RGB / HSL / HSV / CMYK 实时互转，色板、随机配色与对比度预览；同时是扩展模板仓库。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/focus.png" alt="番茄钟扩展界面" loading="lazy" />
+            <div class="gallery-cap">
+              <b>番茄钟扩展 · timer</b>
+              <span>25 分钟专注 / 休息循环，自绘环形进度、阶段状态与轮数统计，可复制进度。</span>
+            </div>
+          </div>
+          <div class="gallery-item">
+            <img src="assets/codehelper.png" alt="编码小助手扩展界面" loading="lazy" />
+            <div class="gallery-cap">
+              <b>编码小助手扩展</b>
+              <span>时间戳、UUID、哈希、Base64、URL、Unicode、进制与 HTML 转义，共 10 个工具页签。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Extensions -->
+    <section id="extensions">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Extensions</div>
+          <h2>官方扩展，开箱即用</h2>
+          <p>全部扩展都是独立仓库、独立发布，通过 Kite 扩展商店一键安装；它们也展示了如何用 Rust + GPUI 构建原生扩展。</p>
+        </div>
+        <div class="ext-grid">
+          <a class="ext-card" href="https://github.com/kite-official/kite-ext-color" target="_blank" rel="noreferrer">
+            <div class="ext-top"><span class="ext-name">色彩转换</span><span class="ext-tag">模板仓库</span></div>
+            <p>实时预览当前颜色并给出对比度；HEX / RGB / HSL / HSV / CMYK 五种编码互转，点击任意一行复制；支持随机配色与 16 色色板。</p>
+            <div class="ext-kw"><span>color</span><span>颜色</span><span>取色</span><span>ys</span></div>
+            <span class="ext-link">查看仓库与截图 →</span>
+          </a>
+          <a class="ext-card" href="https://github.com/kite-official/kite-ext-json" target="_blank" rel="noreferrer">
+            <div class="ext-top"><span class="ext-name">JSON 编辑器</span><span class="ext-tag">编辑器</span></div>
+            <p>原生文本编辑器：行号、折叠、语法高亮、选区与鼠标定位；格式化、去注释、压缩复制、转 XML / TypeScript，以及 JS 路径过滤表达式。</p>
+            <div class="ext-kw"><span>json</span><span>json格式化</span><span>urlparams2json</span></div>
+            <span class="ext-link">查看仓库与截图 →</span>
+          </a>
+          <a class="ext-card" href="https://github.com/kite-official/kite-ext-monitor" target="_blank" rel="noreferrer">
+            <div class="ext-top"><span class="ext-name">系统监控</span><span class="ext-tag">仪表盘</span></div>
+            <p>CPU（核数与占用）、内存、磁盘、网络上下行实时仪表盘；进程 Top 列表，支持暂停刷新与一键复制文本报告。</p>
+            <div class="ext-kw"><span>mon</span><span>监控</span><span>性能</span><span>jk</span></div>
+            <span class="ext-link">查看仓库与截图 →</span>
+          </a>
+          <a class="ext-card" href="https://github.com/kite-official/kite-ext-focus" target="_blank" rel="noreferrer">
+            <div class="ext-top"><span class="ext-name">番茄钟</span><span class="ext-tag">专注计时</span></div>
+            <p>专注 / 短休息 / 长休息三阶段，25 分钟工作法；自绘环形进度与倒计时，开始、暂停、重置、下一阶段，复制进度与提示音。</p>
+            <div class="ext-kw"><span>timer</span><span>番茄</span><span>专注</span><span>focus</span></div>
+            <span class="ext-link">查看仓库与截图 →</span>
+          </a>
+          <a class="ext-card" href="https://github.com/kite-official/kite-ext-codehelper" target="_blank" rel="noreferrer">
+            <div class="ext-top"><span class="ext-name">编码小助手</span><span class="ext-tag">开发工具</span></div>
+            <p>时间戳转换（34 个时区对照）、UUID、MD5/SHA 系列哈希、Base64、URL 编解码、Unicode、2~32 进制转换与 HTML 转义。</p>
+            <div class="ext-kw"><span>timestamp</span><span>md5</span><span>uuid</span><span>base64</span></div>
+            <span class="ext-link">查看仓库与截图 →</span>
+          </a>
+          <div class="ext-card" style="justify-content:center;align-items:flex-start;background:linear-gradient(160deg, rgba(124,156,255,.13), rgba(34,211,238,.06));">
+            <div class="ext-top" style="width:100%"><span class="ext-name">下一个扩展，由你来做</span></div>
+            <p>读一份 SKILL.md，把想法交给任意 AI Agent，从模板仓库一键生成你的扩展并发布到扩展商店。</p>
+            <a class="btn small primary" href="SKILL.md">阅读开发指南 →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Develop -->
+    <section id="develop">
+      <div class="container">
+        <div class="dev-panel">
+          <div>
+            <div class="eyebrow">Build with any Agent</div>
+            <h2>用任意 AI Agent<br />开发你的 Kite 扩展</h2>
+            <p>
+              Kite 官网托管了一份面向 Agent 的 <code>SKILL.md</code> 开发指南：从模板仓库创建、实现 <code>Extension</code> trait 与
+              <code>export_extension!</code>、使用 <code>kite-sdk</code> 的宿主能力、本地联调，到通过 GitHub Actions 构建 DLL、
+              打上 <code>kite-ext</code> 主题上架扩展商店，全流程一步到位。
+            </p>
+            <p>
+              把下面这条链接直接丢给任意 Agent（Claude Code、Codex、Cursor、WorkBuddy…），或者先自己读一遍：
+              <a href="SKILL.md" style="color:#a8bcff;font-weight:600">https://kite-official.github.io/kite/SKILL.md</a>
+            </p>
+            <div class="dev-actions">
+              <a class="btn primary" href="SKILL.md">打开 SKILL.md</a>
+              <a class="btn" href="https://github.com/kite-official/kite-ext-color" target="_blank" rel="noreferrer">扩展模板仓库</a>
+              <a class="btn ghost" href="https://github.com/kite-official/kite" target="_blank" rel="noreferrer">SDK 源码</a>
+            </div>
+          </div>
+          <div class="code-card">
+<span class="c-dim"># 1. 让 Agent 阅读开发指南</span><br />
+<span class="c-green">curl</span> -O https://kite-official.github.io/kite/SKILL.md<br />
+<br />
+<span class="c-dim"># 2. 从模板创建你的扩展仓库</span><br />
+<span class="c-green">gh</span> repo create you/kite-ext-my-tool \<br />
+&nbsp;&nbsp;--template kite-official/kite-ext-color --public --clone<br />
+<br />
+<span class="c-dim"># 3. 实现 Extension 并推送标签，CI 自动编译发布</span><br />
+<span class="c-green">git</span> tag v0.1.0 &amp;&amp; <span class="c-green">git</span> push origin main --tags<br />
+<br />
+<span class="c-dim"># 4. 上架扩展商店：加上 kite-ext 主题</span><br />
+<span class="c-green">gh</span> repo edit you/kite-ext-my-tool --add-topic <span class="c-accent">kite-ext</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Download</div>
+          <h2>下载与安装</h2>
+          <p>支持 Windows 10 / 11（x64）。安装程序当前用户安装，无需管理员权限。</p>
+        </div>
+        <div class="download">
+          <div class="dl-card">
+            <h3>安装版（推荐）</h3>
+            <p>从 GitHub Releases 下载最新的 <code>KiteSetup-&lt;版本&gt;.exe</code>：</p>
+            <ul>
+              <li>默认安装到 <code>%LOCALAPPDATA%\Programs\Kite</code>；</li>
+              <li>可选创建桌面快捷方式、开机自动启动；</li>
+              <li>自带卸载程序（设置 → 应用 → Kite）。</li>
+            </ul>
+            <a class="btn primary" href="https://github.com/kite-official/kite/releases/latest" target="_blank" rel="noreferrer">前往 Releases 下载</a>
+          </div>
+          <div class="dl-card">
+            <h3>便携版 / 从源码构建</h3>
+            <p>也可以下载免安装的 <code>kite-windows-x64.zip</code>，解压后直接运行 <code>kite.exe</code>。源码构建需要 Rust 与 MSVC 工具链：</p>
+            <div class="code-card" style="margin-bottom:16px">
+<span class="c-green">cargo</span> test -p kite-core<br />
+<span class="c-green">cargo</span> build --release --workspace
+            </div>
+            <a class="btn" href="https://github.com/kite-official/kite#从源码构建" target="_blank" rel="noreferrer">查看构建文档</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-grid">
+      <div>
+        <div class="brand" style="font-size:16px;margin-bottom:8px">
+          <img src="assets/logo.png" alt="" style="width:24px;height:24px" />
+          Kite
+        </div>
+        <div>Rust + GPUI 编写的 Windows 原生效率启动器。MIT License。</div>
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/kite-official/kite" target="_blank" rel="noreferrer">主仓库</a>
+        <a href="https://github.com/kite-official/kite/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="SKILL.md">SKILL.md</a>
+        <a href="https://github.com/kite-official/kite-build-actions" target="_blank" rel="noreferrer">kite-build-actions</a>
+        <a href="https://github.com/kite-official" target="_blank" rel="noreferrer">GitHub 组织</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

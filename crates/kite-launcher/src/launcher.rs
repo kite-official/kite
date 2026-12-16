@@ -4,6 +4,7 @@
 use crate::actions;
 use crate::detached::{DetachedExtension, DetachedMeta};
 use crate::hitkit;
+use crate::hotkey::{self, Hotkey};
 use crate::icons::AppIcons;
 use crate::input_element::{self, ExtensionInputElement, InputElement, SettingsSearchElement};
 use crate::market;
@@ -19,7 +20,7 @@ use kite_core::usage::UsageStore;
 use kite_core::{rank, uwp};
 use kite_sdk::gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, Image, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
+    FontWeight, Image, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
     prelude::*, px, rgb, size, svg,
 };
 use kite_sdk::HostView;
@@ -38,6 +39,8 @@ pub const WIN_W: f32 = 780.;
 pub const WIN_H_COMPACT: f32 = 514.;
 pub const WIN_H_EXT: f32 = 684.;
 const MAX_RESULTS: usize = 80;
+/// Hosted plugin development guide (GitHub Pages, raw Markdown).
+const SKILL_MD_URL: &str = "https://kite-official.github.io/kite/SKILL.md";
 
 // ---------------------------------------------------------------------------
 // Settings toggles
@@ -46,7 +49,6 @@ const MAX_RESULTS: usize = 80;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToggleKind {
     Autostart,
-    CloseToTray,
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +277,12 @@ pub struct Launcher {
     update: UpdateState,
     suppressed_trigger: Option<String>,
     hotkey_error: Option<String>,
+    /// True while the settings page waits for the user to press a new hotkey.
+    hotkey_recording: bool,
+    /// App-level keystroke interceptor installed only during hotkey recording.
+    hotkey_record_sub: Option<Subscription>,
+    /// Hotkey config active before recording started (restored on cancel/failure).
+    hotkey_before_record: Option<String>,
     extension_errors: Vec<String>,
     hidden: bool,
     size_dirty: bool,
@@ -478,6 +486,9 @@ impl Launcher {
             update: UpdateState::default(),
             suppressed_trigger: None,
             hotkey_error,
+            hotkey_recording: false,
+            hotkey_record_sub: None,
+            hotkey_before_record: None,
             extension_errors,
             hidden: start_hidden,
             size_dirty: false,
@@ -1144,6 +1155,10 @@ impl Launcher {
         if self.settings_tab == tab {
             return;
         }
+        if self.hotkey_recording {
+            self.cancel_hotkey_record();
+            self.notice = None;
+        }
         self.settings_tab = tab;
         self.settings_scroll.scroll_to_item(0);
         self.installed_search_focused = tab == SettingsTab::Extensions;
@@ -1647,6 +1662,7 @@ impl Launcher {
     // -----------------------------------------------------------------------
 
     fn reset_session(&mut self, window: &mut Window) {
+        self.cancel_hotkey_record();
         self.close_extension_state(false);
         self.content = "".into();
         self.selected_range = 0..0;
@@ -1745,6 +1761,7 @@ impl Launcher {
         if !self.settings_open {
             return;
         }
+        self.cancel_hotkey_record();
         self.settings_open = false;
         self.market_search_focused = false;
         self.installed_search_focused = false;
@@ -1775,14 +1792,120 @@ impl Launcher {
                     }
                 }
             }
-            ToggleKind::CloseToTray => {
-                self.settings.close_to_tray = !self.settings.close_to_tray;
+        }
+        cx.notify();
+    }
+
+    /// Enter hotkey recording mode: temporarily release the global hotkey so
+    /// the combination currently in use can be captured without toggling the
+    /// window, then swallow every keystroke until a combination or Esc arrives.
+    fn begin_hotkey_record(&mut self, cx: &mut Context<Self>) {
+        if self.hotkey_recording {
+            return;
+        }
+        self.hotkey_recording = true;
+        self.hotkey_before_record = Some(self.settings.hotkey.clone());
+        hotkey::unregister();
+
+        let entity = cx.entity();
+        let sub = cx.intercept_keystrokes(move |event, _window, cx| {
+            // Swallow the key so it neither triggers a keybinding nor text input.
+            cx.stop_propagation();
+            let keystroke = event.keystroke.clone();
+            entity.update(cx, |launcher, cx| {
+                launcher.on_hotkey_record_keystroke(keystroke, cx);
+            });
+        });
+        self.hotkey_record_sub = Some(sub);
+        self.notice = Some("请按下新的快捷键，按 Esc 取消".to_string());
+        cx.notify();
+    }
+
+    /// Restore the global hotkey that was active before recording started.
+    fn restore_hotkey_after_record(&mut self) -> Option<String> {
+        let previous = self
+            .hotkey_before_record
+            .take()
+            .unwrap_or_else(|| self.settings.hotkey.clone());
+        match Hotkey::parse(&previous) {
+            Some(spec) => match hotkey::register(&spec) {
+                Ok(()) => {
+                    self.hotkey_error = None;
+                    None
+                }
+                Err(error) => {
+                    self.hotkey_error = Some(error.clone());
+                    Some(error)
+                }
+            },
+            None => {
+                self.hotkey_error = Some(format!("无法解析快捷键配置：{previous}"));
+                None
+            }
+        }
+    }
+
+    /// Cancel recording (Esc, closing settings, hiding the window …) and put
+    /// the previous hotkey back in place.
+    fn cancel_hotkey_record(&mut self) {
+        if !self.hotkey_recording {
+            return;
+        }
+        self.hotkey_recording = false;
+        self.hotkey_record_sub = None;
+        self.restore_hotkey_after_record();
+    }
+
+    fn abort_hotkey_record(&mut self, cx: &mut Context<Self>) {
+        if !self.hotkey_recording {
+            return;
+        }
+        self.cancel_hotkey_record();
+        self.notice = Some("已取消修改快捷键".to_string());
+        cx.notify();
+    }
+
+    fn on_hotkey_record_keystroke(&mut self, keystroke: Keystroke, cx: &mut Context<Self>) {
+        if !self.hotkey_recording {
+            return;
+        }
+        let no_modifier = !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.platform;
+        if keystroke.key.eq_ignore_ascii_case("escape") && no_modifier {
+            self.abort_hotkey_record(cx);
+            return;
+        }
+        let Some(spec) = Hotkey::from_keystroke(&keystroke) else {
+            self.notice =
+                Some("不支持的按键，请使用字母、数字、功能键或方向键等".to_string());
+            cx.notify();
+            return;
+        };
+        if !spec.has_modifier() {
+            self.notice =
+                Some("快捷键需包含 Ctrl、Alt、Shift 或 Win 中的至少一个修饰键".to_string());
+            cx.notify();
+            return;
+        }
+
+        self.hotkey_recording = false;
+        self.hotkey_record_sub = None;
+        self.hotkey_before_record = None;
+
+        match hotkey::register(&spec) {
+            Ok(()) => {
+                self.settings.hotkey = spec.to_config();
                 self.settings.save();
-                self.notice = Some(if self.settings.close_to_tray {
-                    "关闭按钮将隐藏到托盘".to_string()
-                } else {
-                    "关闭按钮将退出 Kite".to_string()
-                });
+                self.hotkey_error = None;
+                self.notice = Some(format!("已更新全局快捷键为 {}", spec.display()));
+            }
+            Err(error) => {
+                self.notice = Some(format!("无法设置快捷键：{error}"));
+                if let Some(restore_error) = self.restore_hotkey_after_record() {
+                    self.hotkey_error = Some(restore_error);
+                }
             }
         }
         cx.notify();
@@ -2040,6 +2163,18 @@ impl Launcher {
     // -----------------------------------------------------------------------
     // Action handlers
     // -----------------------------------------------------------------------
+
+    /// Open an external URL in the default browser and dismiss the launcher.
+    fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let action = Action::OpenUri(url.to_string());
+        match kite_core::launch::execute(&action) {
+            Ok(()) => self.hide(window, cx),
+            Err(error) => {
+                self.notice = Some(format!("无法打开链接：{error}"));
+                cx.notify();
+            }
+        }
+    }
 
     fn on_up(&mut self, _: &actions::Up, _window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
@@ -2549,9 +2684,10 @@ impl Launcher {
 
     fn render_settings_general(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         let autostart = self.settings.autostart;
-        let close_to_tray = self.settings.close_to_tray;
+        let hotkey = Hotkey::parse(&self.settings.hotkey).unwrap_or_default();
         let hotkey_error = self.hotkey_error.clone();
         let tray_error = self.tray_error.clone();
+        let recording = self.hotkey_recording;
 
         let autostart_row = self.setting_toggle_row(
             "setting-autostart",
@@ -2563,32 +2699,101 @@ impl Launcher {
             ToggleKind::Autostart,
             cx,
         );
-        let tray_row = self.setting_toggle_row(
-            "setting-tray",
-            "icons/minimize.svg",
-            theme::ACCENT,
-            "关闭时最小化到托盘",
-            "点击关闭按钮仅隐藏窗口，托盘图标与 Alt + Space 热键继续工作",
-            close_to_tray,
-            ToggleKind::CloseToTray,
-            cx,
-        );
 
-        let hotkey_status = match &hotkey_error {
-            Some(error) => div()
+        let hotkey_status = if recording {
+            div()
                 .text_size(px(11.))
-                .text_color(rgb(theme::WARN))
-                .child(format!("注册失败：{error}"))
-                .into_any_element(),
-            None => div()
+                .text_color(rgb(theme::ACCENT_CYAN))
+                .child("录制中…")
+                .into_any_element()
+        } else {
+            match &hotkey_error {
+                Some(error) => div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::WARN))
+                    .child(format!("注册失败：{error}"))
+                    .into_any_element(),
+                None => div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::SUCCESS))
+                    .child("已注册")
+                    .into_any_element(),
+            }
+        };
+
+        let hotkey_controls: Vec<kite_sdk::gpui::AnyElement> = if recording {
+            let cancel_button = div()
+                .id("hotkey-cancel")
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .border_1()
+                .border_color(theme::white(0x14))
+                .bg(theme::white(0x07))
+                .hover(|style| style.bg(theme::white(0x16)))
                 .text_size(px(11.))
-                .text_color(rgb(theme::SUCCESS))
-                .child("已注册")
-                .into_any_element(),
+                .text_color(theme::text_muted())
+                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                    this.abort_hotkey_record(cx);
+                }))
+                .child("取消")
+                .into_any_element();
+            vec![
+                div()
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .bg(theme::tint(theme::ACCENT, 0x22))
+                    .border_1()
+                    .border_color(theme::tint(theme::ACCENT, 0x55))
+                    .text_size(px(11.))
+                    .text_color(theme::accent())
+                    .child("请按下新快捷键…")
+                    .into_any_element(),
+                cancel_button,
+            ]
+        } else {
+            let edit_button = div()
+                .id("hotkey-edit")
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .border_1()
+                .border_color(theme::white(0x14))
+                .bg(theme::white(0x07))
+                .hover(|style| style.bg(theme::white(0x16)))
+                .text_size(px(11.))
+                .text_color(theme::text_muted())
+                .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                    this.begin_hotkey_record(cx);
+                }))
+                .child("修改")
+                .into_any_element();
+            let mut controls: Vec<kite_sdk::gpui::AnyElement> = hotkey
+                .display_parts()
+                .into_iter()
+                .map(|part| kbd(part).into_any_element())
+                .collect();
+            controls.push(edit_button);
+            controls
+        };
+
+        let hotkey_subtitle = if recording {
+            "请按下新的快捷键（Esc 取消）"
+        } else {
+            "在任意应用中呼出或隐藏 Kite"
         };
         let hotkey_row = div()
             .w_full()
-            .h(px(54.))
+            .h(px(58.))
             .flex_none()
             .rounded(px(8.))
             .px(px(12.))
@@ -2617,10 +2822,16 @@ impl Launcher {
                         div()
                             .text_size(px(11.5))
                             .text_color(theme::text_muted())
-                            .child("在任意应用中呼出或隐藏 Kite"),
+                            .child(hotkey_subtitle),
                     ),
             )
-            .child(div().flex().items_center().gap(px(4.)).child(kbd("Alt")).child(kbd("Space")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(hotkey_controls),
+            )
             .child(hotkey_status);
 
         let tray_warning = tray_error.map(|error| {
@@ -2651,7 +2862,6 @@ impl Launcher {
             .pb(px(12.))
             .child(section_title("常规"))
             .child(autostart_row)
-            .child(tray_row)
             .child(hotkey_row)
             .children(tray_warning)
             .child(section_title("关于"))
@@ -3184,6 +3394,26 @@ impl Launcher {
             .child(svg().path("icons/update.svg").size(px(11.)).text_color(theme::text_muted()))
             .child(div().text_size(px(11.)).text_color(theme::text_muted()).child(refresh_label));
 
+        // Persistent entry point to the hosted plugin development guide.
+        let skill_link = div()
+            .id("market-skill-link")
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(theme::tint(theme::ACCENT, 0x40))
+            .bg(theme::tint(theme::ACCENT, 0x16))
+            .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x2C)))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
+                this.open_external_url(SKILL_MD_URL, window, cx);
+            }))
+            .child(svg().path("icons/code.svg").size(px(11.)).text_color(theme::accent()))
+            .child(div().text_size(px(11.)).text_color(theme::accent()).child("插件开发指南"));
+
         let loaded_label = if market_loaded && !market_repos.is_empty() {
             if market_has_more {
                 format!("已加载 {} / 共 {} 个仓库", market_repos.len(), market_total)
@@ -3231,6 +3461,7 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .child(skill_link)
                     .children(sort_chips)
                     .child(refresh_button),
             );
@@ -3284,12 +3515,45 @@ impl Launcher {
                         .rounded(px(8.))
                         .px(px(12.))
                         .py(px(14.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
                         .bg(theme::white(0x04))
                         .border_1()
                         .border_color(theme::white(0x0A))
-                        .text_size(px(11.5))
-                        .text_color(theme::text_muted())
-                        .child(empty_text)
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme::text_muted())
+                                .child(empty_text),
+                        )
+                        .child(
+                            div()
+                                .id("market-skill-empty")
+                                .h(px(24.))
+                                .px(px(10.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(theme::tint(theme::ACCENT, 0x44))
+                                .bg(theme::tint(theme::ACCENT, 0x16))
+                                .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x2A)))
+                                .text_size(px(11.5))
+                                .text_color(theme::accent())
+                                .on_click(cx.listener(
+                                    |this: &mut Launcher, _: &ClickEvent, window, cx| {
+                                        this.open_external_url(SKILL_MD_URL, window, cx);
+                                    },
+                                ))
+                                .child(svg().path("icons/code.svg").size(px(11.)).text_color(theme::accent()))
+                                .child(
+                                    "没有找到想要的扩展？查看插件开发指南，借助任意 Agent 开发你自己的扩展",
+                                ),
+                        )
                         .into_any_element(),
                 );
             }
@@ -3666,7 +3930,14 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_between()
-            .child(hint("Esc", "返回搜索"))
+            .child(hint(
+                "Esc",
+                if self.hotkey_recording {
+                    "取消录制"
+                } else {
+                    "返回搜索"
+                },
+            ))
             .child(div().flex().items_center().gap(px(10.)).child(status).child(restart_button))
             .into_any_element()
     }

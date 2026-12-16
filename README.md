@@ -1,11 +1,20 @@
 # Kite
 
-Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按下 `Alt + Space` 唤起面板，搜索应用、系统设置和内置命令，或者输入扩展关键字进入扩展提供的自定义原生界面。整个界面由 GPUI 直接通过 D3D11 绘制，**不使用 WebView**，常驻低占用。
+Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入扩展关键字进入扩展提供的自定义原生界面。整个界面由 GPUI 直接通过 D3D11 绘制，**不使用 WebView**，常驻低占用。
+
+官网：<https://kite-official.github.io/kite/> · 扩展开发指南（SKILL.md）：<https://kite-official.github.io/kite/SKILL.md>
+
+![Kite 主界面](docs/assets/hero-search.png)
+
+<p align="center">
+  <img src="docs/assets/settings-general.png" width="49%" alt="设置 · 常规（可配置全局热键）" />
+  <img src="docs/assets/store.png" width="49%" alt="设置 · 扩展商店" />
+</p>
 
 ## 功能
 
-- **全局唤起**：`Alt + Space` 全局热键（`RegisterHotKey`），失焦自动隐藏；无边框圆角卡片，去掉系统阴影与边框，可拖动标题栏移动、拖动任意边缘缩放（`WM_NCHITTEST` 自定义描边，最小 480 × 360），设置页打开时自动增高。
-- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘）和「关闭时最小化到托盘」，设置保存于 `%APPDATA%\Kite\settings.json`。
+- **全局唤起**：默认 `Alt + Space` 全局热键（`RegisterHotKey`），**可在 设置 → 常规 点击「修改」后直接按下新组合键替换**（支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键、方向键等；冲突会即时提示并自动回退），也可点击「取消」或按 `Esc` 放弃；失焦自动隐藏；无边框圆角卡片，去掉系统阴影与边框，可拖动标题栏移动、拖动任意边缘缩放（`WM_NCHITTEST` 自定义描边，最小 480 × 360），设置页打开时自动增高。
+- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存于 `%APPDATA%\Kite\settings.json`。
 - **图标**：开始菜单快捷方式与 UWP 应用通过 `SHGetFileInfoW` 提取真实图标（缓存为 PNG 交给 GPUI 渲染），系统设置 / 工具 / 内置命令使用内嵌 SVG 图标（`assets/icons/*.svg`），不再使用文字占位。
 - **搜索**：开始菜单快捷方式、UWP/商店应用（`Get-StartApps`）、约 58 个常用 Windows 设置页（`ms-settings:`）、22 个系统工具、内置命令。
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
@@ -13,7 +22,7 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
 - **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。
 - **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「插件开发指南」入口，搜索无结果时也会引导到托管在官网的 [SKILL.md](https://kite-official.github.io/kite/SKILL.md)，指导用户借助任意 AI Agent 开发自己的扩展。
 - **官方扩展**（均已发布，可直接从商店安装）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
@@ -48,7 +57,7 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 
 | 操作 | 说明 |
 | --- | --- |
-| `Alt + Space` | 唤起 / 隐藏面板 |
+| `Alt + Space`（可配置） | 唤起 / 隐藏面板；在 **设置 → 常规** 点击热键旁的「修改」可录制新的全局组合键 |
 | 输入文字 | 搜索应用、设置、扩展；或输入算式实时计算 |
 | 输入扩展关键字 | 安装扩展后输入其关键字，例如 `mon` 系统监控、`timer` 番茄钟、`json` JSON 编辑器、`color` 色彩转换；扩展项排在最前，按 `Enter` 进入 |
 | `↑` / `↓` | 选择结果 |
@@ -60,7 +69,19 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | 拖动标题栏 / 拖动窗口边缘 | 移动窗口 / 调整窗口大小 |
 | 右上角齿轮 | 打开 / 关闭设置页 |
 
-若 `Alt + Space` 已被其他程序占用，设置页热键一行会显示黄色提示（程序仍会启动并显示面板，便于排查或改快捷键）。托盘右键菜单或搜索"退出 Kite"可完全退出进程。
+若配置的全局热键已被其他程序占用，设置页热键一行会显示黄色提示（程序仍会启动并显示面板，便于排查或在设置页直接修改快捷键）。托盘右键菜单或搜索"退出 Kite"可完全退出进程；点击窗口关闭按钮直接退出。
+
+### 更多截图
+
+| 扩展商店无结果提示 | JSON 编辑器与独立窗口 |
+| --- | --- |
+| ![扩展商店空结果](docs/assets/store-empty.png) | ![JSON 编辑器](docs/assets/json-editor.png) |
+
+| 色彩转换 | 系统监控 | 番茄钟 |
+| --- | --- | --- |
+| ![色彩转换](docs/assets/color.png) | ![系统监控](docs/assets/monitor.png) | ![番茄钟](docs/assets/focus.png) |
+
+更多界面与截图见官网 <https://kite-official.github.io/kite/>。
 
 ## 从源码构建
 
@@ -102,6 +123,8 @@ python tools/package.py `
 - CI 固定使用 `1.100.0-x86_64-pc-windows-msvc` 工具链，与扩展构建工作流保持一致，保证 ABI 匹配。
 
 ## 开发扩展
+
+> **借助任意 AI Agent 快速开发**：官网托管了一份面向 Agent 的完整开发指南 [SKILL.md](https://kite-official.github.io/kite/SKILL.md)（源文件 [`docs/SKILL.md`](docs/SKILL.md)），涵盖模板仓库创建、`Extension` trait 与 `export_extension!` 写法、`kite-sdk` API、鼠标/键盘事件转发、本地联调、GitHub Actions 构建发布以及上架扩展商店的完整流程。把它交给 Claude Code、Codex、Cursor、WorkBuddy 等任意 Agent 即可从零完成一个扩展。
 
 ### 从模板开始
 
@@ -145,6 +168,11 @@ cargo build -p kite-launcher -p kite-ext-color
 ## 仓库结构
 
 ```text
+docs/
+  index.html      GitHub Pages 官网首页
+  style.css       官网样式
+  SKILL.md        面向 AI Agent / 开发者的扩展开发指南（托管于官网 /SKILL.md）
+  assets/         官网与 README 使用的界面截图
 crates/
   kite-core/      无 UI 依赖的核心：搜索与排序、拼音、计算器、设置/工具数据、
                   开始菜单索引、UWP 应用、使用统计、启动动作

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-fn default_close_to_tray() -> bool {
-    true
+fn default_hotkey() -> String {
+    crate::hotkey::DEFAULT_HOTKEY.to_string()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,12 +32,12 @@ pub struct ExtensionSource {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
-    /// Closing the launcher window hides it to the tray instead of quitting.
-    #[serde(default = "default_close_to_tray")]
-    pub close_to_tray: bool,
     /// Launch Kite automatically at sign-in (HKCU Run entry).
     #[serde(default)]
     pub autostart: bool,
+    /// Global summon hotkey, e.g. `"alt+space"`.
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
     /// Extension ids the user has disabled in settings.
     #[serde(default)]
     pub disabled_extensions: Vec<String>,
@@ -56,8 +56,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            close_to_tray: true,
             autostart: false,
+            hotkey: default_hotkey(),
             disabled_extensions: Vec::new(),
             pending_delete: Vec::new(),
             pending_replace: Vec::new(),
@@ -79,6 +79,10 @@ impl AppSettings {
         // The Run entry is what actually starts Kite at sign-in, and the
         // installer writes it too, so it wins over the stored flag.
         settings.autostart = autostart_registered();
+        // Fall back to the default for hand-edited or stale invalid values.
+        if crate::hotkey::Hotkey::parse(&settings.hotkey).is_none() {
+            settings.hotkey = default_hotkey();
+        }
         settings
     }
 

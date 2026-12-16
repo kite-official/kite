@@ -130,10 +130,13 @@ fn main() {
     // Register the global hotkey before creating any window so a conflict is
     // surfaced inside the UI rather than silently ignored.
     let (hotkey_tx, hotkey_rx) = async_channel::unbounded::<()>();
+    hotkey::init(hotkey_tx);
+    hotkey::set_enabled(!test_mode);
     let hotkey_error = if test_mode {
         None
     } else {
-        hotkey::spawn_alt_space_hotkey(hotkey_tx).err()
+        let configured = settings::AppSettings::load().hotkey;
+        hotkey::register_config(&configured).err()
     };
     if let Some(error) = &hotkey_error {
         eprintln!("[kite] 热键注册失败: {error}");
