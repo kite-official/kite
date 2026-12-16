@@ -171,6 +171,16 @@ pub fn install_from_release(repo_full_name: &str) -> Result<InstallOutcome, Stri
     install_zip_bytes(&bytes, repo_full_name, &release.tag_name)
 }
 
+/// Fetch the latest release tag of a repo (e.g. `v0.1.2`).
+pub fn latest_tag(repo_full_name: &str) -> Result<String, String> {
+    let release = latest_release(repo_full_name)?;
+    let tag = release.tag_name.trim();
+    if tag.is_empty() {
+        return Err("最新 Release 没有版本标签".into());
+    }
+    Ok(tag.to_string())
+}
+
 /// Fetch the latest published (non-draft, non-prerelease) release of a repo.
 pub(crate) fn latest_release(repo_full_name: &str) -> Result<Release, String> {
     let release_url = format!("https://api.github.com/repos/{repo_full_name}/releases/latest");

@@ -17,6 +17,19 @@ pub struct PendingReplace {
     pub to: String,
 }
 
+/// Where a user-installed extension DLL came from, so 扩展管理 can compare
+/// the local version with the repository's latest release.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExtensionSource {
+    /// DLL file name inside `%APPDATA%\Kite\extensions`.
+    pub file: String,
+    /// GitHub repository `owner/name`.
+    pub repo: String,
+    /// Release tag recorded at install time.
+    #[serde(default)]
+    pub tag: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Closing the launcher window hides it to the tray instead of quitting.
@@ -35,6 +48,9 @@ pub struct AppSettings {
     /// Downloaded DLL updates waiting to replace locked files at next launch.
     #[serde(default)]
     pub pending_replace: Vec<PendingReplace>,
+    /// Repository mapping for extensions installed from the marketplace.
+    #[serde(default)]
+    pub extension_sources: Vec<ExtensionSource>,
 }
 
 impl Default for AppSettings {
@@ -45,6 +61,7 @@ impl Default for AppSettings {
             disabled_extensions: Vec::new(),
             pending_delete: Vec::new(),
             pending_replace: Vec::new(),
+            extension_sources: Vec::new(),
         }
     }
 }

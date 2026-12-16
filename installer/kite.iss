@@ -69,8 +69,8 @@ Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifs
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\kite.exe"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\kite.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\kite.exe"; IconFilename: "{app}\kite.exe"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\kite.exe"; IconFilename: "{app}\kite.exe"; Tasks: desktopicon
 
 [Registry]
 ; Same value the launcher writes from 设置 → 常规 → 开机自动启动.

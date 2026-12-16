@@ -158,6 +158,8 @@ crates/
 assets/
   icons/         内嵌 SVG 图标（应用设置 / 系统工具 / 扩展 / 窗口按钮）
   icon.png       应用图标（窗口 / 任务栏 / 托盘，64×64 PNG）
+  kite.ico       由 icon.png 生成的多尺寸图标，build.rs 会把它嵌入 kite.exe 的 PE 资源
+                 （开始菜单 / 桌面快捷方式、资源管理器与任务栏使用内嵌图标）
   shaders/       预编译的 GPUI D3D11 着色器（.cso）
 vendor/
   gpui/          带最小补丁的 gpui 0.3.0（新增 App::element_arena_handle /

@@ -24,7 +24,7 @@ use kite_sdk::gpui::{
 };
 use kite_sdk::HostView;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,6 +96,17 @@ fn supports_context_menu(action: &Action) -> bool {
 // GitHub extension marketplace state
 // ---------------------------------------------------------------------------
 
+/// Latest release version lookup for a repository in the marketplace.
+#[derive(Clone, Debug)]
+enum VersionState {
+    /// Request is queued or in flight.
+    Loading,
+    /// Normalized version without leading `v` (e.g. `0.1.2`).
+    Ready(String),
+    /// No release / network or rate-limit failure; hidden until refreshed.
+    Unavailable,
+}
+
 struct MarketState {
     sort: market::MarketSort,
     /// Free-text filter appended to the `topic:kite-ext` qualifier.
@@ -114,6 +125,9 @@ struct MarketState {
     has_more: bool,
     /// Repository currently being downloaded/installed.
     busy_repo: Option<String>,
+    /// Latest release tag per repository `full_name`, fetched lazily and
+    /// cached for the session so the list/update checks stay rate-limit friendly.
+    versions: HashMap<String, VersionState>,
 }
 
 impl Default for MarketState {
@@ -130,6 +144,7 @@ impl Default for MarketState {
             page: 0,
             has_more: false,
             busy_repo: None,
+            versions: HashMap::new(),
         }
     }
 }
@@ -267,6 +282,9 @@ pub struct Launcher {
     bootstrapped: bool,
     start_hidden: bool,
     notice: Option<String>,
+    /// Highlight the footer's restart button because a change only takes
+    /// effect after restarting the launcher.
+    restart_hint: bool,
 
     // --- Icons, settings & tray ---
     app_icons: AppIcons,
@@ -467,6 +485,7 @@ impl Launcher {
             bootstrapped: false,
             start_hidden,
             notice: None,
+            restart_hint: false,
             app_icons: AppIcons::new(),
             settings,
             settings_open: false,
@@ -663,10 +682,11 @@ impl Launcher {
         }
         self.settings.save();
         self.rebuild_index();
+        self.restart_hint = true;
         self.notice = Some(if enabled {
-            format!("已启用 {name}")
+            format!("已启用 {name}，重启 Kite 后生效")
         } else {
-            format!("已禁用 {name}")
+            format!("已禁用 {name}，重启 Kite 后生效")
         });
         cx.notify();
     }
@@ -682,11 +702,19 @@ impl Launcher {
         let extension = self.extensions.remove(position);
         let name = extension.descriptor.name().to_string();
         let path = extension.path.clone();
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
         // Keep the library mapped until exit so any view still referencing the
         // descriptor cannot crash on a freed DLL.
         self.retired_extensions.push(extension);
 
         self.settings.disabled_extensions.retain(|id| id != &extension_id);
+        self.settings
+            .extension_sources
+            .retain(|source| !source.file.eq_ignore_ascii_case(&file_name));
         let removed_now = match std::fs::remove_file(&path) {
             Ok(()) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
@@ -707,11 +735,12 @@ impl Launcher {
         });
         self.settings.save();
         self.reload_extensions(cx);
-        self.notice = Some(if removed_now {
-            format!("已卸载 {name}")
+        if removed_now {
+            self.notice = Some(format!("已卸载 {name}"));
         } else {
-            format!("已卸载 {name}，残留文件将在下次启动时清理")
-        });
+            self.restart_hint = true;
+            self.notice = Some(format!("已卸载 {name}，重启 Kite 后清理残留文件"));
+        }
         cx.notify();
     }
 
@@ -725,8 +754,49 @@ impl Launcher {
                 });
             }
         }
-        if deferred_count > 0 {
+        // Remember which repo provided each installed DLL so 扩展管理 can
+        // compare the local version against the latest release.
+        let mut touched_files: Vec<String> = outcome.installed_files.clone();
+        for (_, to) in &outcome.deferred {
+            if let Some(name) = std::path::Path::new(to).file_name().and_then(|name| name.to_str()) {
+                if !touched_files
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(name))
+                {
+                    touched_files.push(name.to_string());
+                }
+            }
+        }
+        let mut sources_changed = false;
+        for file in &touched_files {
+            if let Some(source) = self
+                .settings
+                .extension_sources
+                .iter_mut()
+                .find(|source| source.file.eq_ignore_ascii_case(file))
+            {
+                if source.repo != outcome.repo || source.tag != outcome.tag {
+                    source.repo = outcome.repo.clone();
+                    source.tag = outcome.tag.clone();
+                    sources_changed = true;
+                }
+            } else {
+                self.settings.extension_sources.push(settings::ExtensionSource {
+                    file: file.clone(),
+                    repo: outcome.repo.clone(),
+                    tag: outcome.tag.clone(),
+                });
+                sources_changed = true;
+            }
+        }
+        if deferred_count > 0 || sources_changed {
             self.settings.save();
+        }
+        let version = update::normalize_version(&outcome.tag);
+        if !version.is_empty() {
+            self.market
+                .versions
+                .insert(outcome.repo.clone(), VersionState::Ready(version));
         }
         self.reload_extensions(cx);
         // Re-installing an extension that was previously disabled should make
@@ -753,11 +823,14 @@ impl Launcher {
             self.settings.save();
             self.rebuild_index();
         }
+        if deferred_count > 0 {
+            self.restart_hint = true;
+        }
         let name = outcome.repo.rsplit('/').next().unwrap_or(&outcome.repo);
         self.notice = Some(if outcome.installed_files.is_empty() && deferred_count > 0 {
-            format!("已下载 {name} {}，将在下次启动时替换旧版本", outcome.tag)
+            format!("已下载 {name} {}，重启 Kite 后替换旧版本", outcome.tag)
         } else if deferred_count > 0 {
-            format!("已安装 {name} {}，部分文件将在下次启动时生效", outcome.tag)
+            format!("已安装 {name} {}，部分文件需重启 Kite 后生效", outcome.tag)
         } else {
             format!("已安装 {name} {}", outcome.tag)
         });
@@ -842,6 +915,8 @@ impl Launcher {
                         launcher.market.page = 1;
                         launcher.market.has_more = page.has_more;
                         launcher.market.loaded = true;
+                        launcher.adopt_market_sources();
+                        launcher.ensure_market_versions(cx);
                     }
                     Err(error) => {
                         launcher.market.error = Some(error);
@@ -854,6 +929,10 @@ impl Launcher {
     }
 
     fn refresh_market(&mut self, cx: &mut Context<Self>) {
+        // Allow previously failed/unavailable version lookups to retry.
+        self.market
+            .versions
+            .retain(|_, state| matches!(state, VersionState::Ready(_)));
         self.start_market_search(cx, 0);
     }
 
@@ -1048,6 +1127,8 @@ impl Launcher {
                         launcher.market.page = next_page;
                         launcher.market.total_count = page.total_count;
                         launcher.market.has_more = page.has_more;
+                        launcher.adopt_market_sources();
+                        launcher.ensure_market_versions(cx);
                     }
                     Err(error) => {
                         launcher.market.error = Some(error);
@@ -1070,18 +1151,187 @@ impl Launcher {
         if tab == SettingsTab::Market && !self.market.loaded && !self.market.loading {
             self.refresh_market(cx);
         }
+        if matches!(tab, SettingsTab::Extensions | SettingsTab::Market) {
+            self.ensure_market_versions(cx);
+        }
         cx.notify();
     }
 
-    fn repo_installed(&self, repo: &market::Repo) -> bool {
-        let expected = market::expected_dll_name(repo);
-        self.extensions.iter().any(|extension| {
-            extension
+    // -----------------------------------------------------------------------
+    // Extension versions & fast restart
+    // -----------------------------------------------------------------------
+
+    fn restart_launcher(&mut self, cx: &mut Context<Self>) {
+        match crate::relaunch() {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.restart_hint = true;
+                self.notice = Some(format!("重启失败：{error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn latest_version_for_repo(&self, repo: &str) -> Option<String> {
+        match self.market.versions.get(repo) {
+            Some(VersionState::Ready(version)) => Some(version.clone()),
+            _ => None,
+        }
+    }
+
+    fn installed_version_for_file(&self, file_name: &str) -> Option<String> {
+        self.extensions.iter().find_map(|extension| {
+            let matches = extension
                 .path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(&expected))
+                .is_some_and(|name| name.eq_ignore_ascii_case(file_name));
+            matches.then(|| extension.descriptor.version().to_string())
         })
+    }
+
+    fn file_pending_replace(&self, file_name: &str) -> bool {
+        self.settings.pending_replace.iter().any(|item| {
+            std::path::Path::new(&item.to)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(file_name))
+        })
+    }
+
+    fn source_repo_for_file(&self, file_name: &str) -> Option<String> {
+        if let Some(source) = self
+            .settings
+            .extension_sources
+            .iter()
+            .find(|source| source.file.eq_ignore_ascii_case(file_name))
+        {
+            return Some(source.repo.clone());
+        }
+        self.market
+            .repos
+            .iter()
+            .find(|repo| market::expected_dll_name(repo).eq_ignore_ascii_case(file_name))
+            .map(|repo| repo.full_name.clone())
+    }
+
+    /// Match freshly loaded marketplace repos against user-installed DLLs
+    /// that predate the source bookkeeping, so they can be checked for updates.
+    fn adopt_market_sources(&mut self) {
+        let mut changed = false;
+        for repo in &self.market.repos {
+            let expected = market::expected_dll_name(repo);
+            let installed = self.extensions.iter().any(|extension| {
+                extension.user_installed
+                    && extension
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&expected))
+            });
+            if !installed {
+                continue;
+            }
+            let known = self
+                .settings
+                .extension_sources
+                .iter()
+                .any(|source| source.file.eq_ignore_ascii_case(&expected));
+            if !known {
+                self.settings
+                    .extension_sources
+                    .push(settings::ExtensionSource {
+                        file: expected,
+                        repo: repo.full_name.clone(),
+                        tag: String::new(),
+                    });
+                changed = true;
+            }
+        }
+        if changed {
+            self.settings.save();
+        }
+    }
+
+    /// Fetch latest release tags for repos shown in the marketplace and for
+    /// installed extensions with a known source. Results are cached per repo.
+    fn ensure_market_versions(&mut self, cx: &mut Context<Self>) {
+        let mut pending: Vec<String> = Vec::new();
+        let consider = |name: &str, versions: &HashMap<String, VersionState>, pending: &mut Vec<String>| {
+            if !name.is_empty()
+                && !versions.contains_key(name)
+                && !pending
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                pending.push(name.to_string());
+            }
+        };
+        for repo in &self.market.repos {
+            consider(&repo.full_name, &self.market.versions, &mut pending);
+        }
+        for source in &self.settings.extension_sources {
+            consider(&source.repo, &self.market.versions, &mut pending);
+        }
+        for extension in &self.extensions {
+            if !extension.user_installed {
+                continue;
+            }
+            let Some(file_name) = extension.path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if let Some(repo) = self.source_repo_for_file(file_name) {
+                consider(&repo, &self.market.versions, &mut pending);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        for name in &pending {
+            self.market
+                .versions
+                .insert(name.clone(), VersionState::Loading);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::unbounded::<(String, Result<String, String>)>();
+            std::thread::spawn(move || {
+                let mut stop = false;
+                for name in pending {
+                    if stop {
+                        let _ = tx.send_blocking((name, Err("rate limited".into())));
+                        continue;
+                    }
+                    let result = market::latest_tag(&name);
+                    let limited = result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error.contains("频繁") || error.contains("受限"));
+                    let _ = tx.send_blocking((name, result));
+                    if limited {
+                        stop = true;
+                    }
+                }
+            });
+            while let Ok((name, result)) = rx.recv().await {
+                let _ = this.update(cx, |launcher, cx| {
+                    let state = match result {
+                        Ok(tag) => {
+                            let version = update::normalize_version(&tag);
+                            if version.is_empty() {
+                                VersionState::Unavailable
+                            } else {
+                                VersionState::Ready(version)
+                            }
+                        }
+                        Err(_) => VersionState::Unavailable,
+                    };
+                    launcher.market.versions.insert(name, state);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     // -----------------------------------------------------------------------
@@ -1487,6 +1737,7 @@ impl Launcher {
         if !self.market.loaded && !self.market.loading {
             self.refresh_market(cx);
         }
+        self.ensure_market_versions(cx);
         cx.notify();
     }
 
@@ -2421,6 +2672,23 @@ impl Launcher {
         let description = descriptor.description().to_string();
         let enabled = extension.enabled;
         let user_installed = extension.user_installed;
+        let file_name = extension
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
+        let source_repo = self.source_repo_for_file(&file_name);
+        let latest_version = source_repo
+            .as_deref()
+            .and_then(|repo| self.latest_version_for_repo(repo));
+        let update_available = latest_version
+            .as_deref()
+            .is_some_and(|latest| update::is_newer(latest, &version_text));
+        let pending_restart = self.file_pending_replace(&file_name);
+        let busy_update = source_repo
+            .as_deref()
+            .is_some_and(|repo| self.market.busy_repo.as_deref() == Some(repo));
         let meta_text = if user_installed {
             format!("v{version_text} · {author} · 用户安装")
         } else {
@@ -2444,6 +2712,67 @@ impl Launcher {
         }
         let id_for_toggle = extension_id.clone();
         let id_for_uninstall = extension_id.clone();
+        let mut version_controls: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+        if pending_restart {
+            version_controls.push(
+                div()
+                    .id(SharedString::from(format!("ext-restart-{extension_id}")))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(theme::tint(theme::ACCENT, 0x55))
+                    .bg(theme::tint(theme::ACCENT, 0x22))
+                    .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x33)))
+                    .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                        this.restart_launcher(cx);
+                    }))
+                    .child(svg().path("icons/rotate.svg").size(px(12.)).text_color(theme::accent()))
+                    .child(div().text_size(px(11.)).text_color(theme::accent()).child("重启生效"))
+                    .into_any_element(),
+            );
+        } else if update_available {
+            if busy_update {
+                version_controls.push(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme::text_muted())
+                        .child("更新中…")
+                        .into_any_element(),
+                );
+            } else if let (Some(latest), Some(repo)) = (latest_version.clone(), source_repo.clone()) {
+                version_controls.push(
+                    div()
+                        .id(SharedString::from(format!("ext-update-{extension_id}")))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(theme::tint(theme::WARN, 0x55))
+                        .bg(theme::tint(theme::WARN, 0x22))
+                        .hover(|style| style.bg(theme::tint(theme::WARN, 0x33)))
+                        .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                            this.install_repo(repo.clone(), cx);
+                        }))
+                        .child(svg().path("icons/update.svg").size(px(12.)).text_color(rgb(theme::WARN)))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::WARN))
+                                .child(format!("更新到 v{latest}")),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         Some(
             div()
                 .w_full()
@@ -2529,6 +2858,7 @@ impl Launcher {
                                         .bg(theme::white(0xF2)),
                                 ),
                         )
+                        .children(version_controls)
                         .when(user_installed, |el| {
                             el.child(
                                 div()
@@ -2631,7 +2961,7 @@ impl Launcher {
             .items_center()
             .gap(px(8.))
             .px(px(10.))
-            .cursor_pointer()
+            .cursor_text()
             .bg(theme::white(0x08))
             .border_1()
             .border_color(if focused {
@@ -2962,7 +3292,15 @@ impl Launcher {
             }
         }
         for repo in &market_repos {
-            let installed = self.repo_installed(repo);
+            let expected_dll = market::expected_dll_name(repo);
+            let installed_version = self.installed_version_for_file(&expected_dll);
+            let installed = installed_version.is_some();
+            let latest_version = self.latest_version_for_repo(&repo.full_name);
+            let update_available = match (&installed_version, &latest_version) {
+                (Some(current), Some(latest)) => update::is_newer(latest, current),
+                _ => false,
+            };
+            let pending_restart = installed && self.file_pending_replace(&expected_dll);
             let busy = busy_repo.as_deref() == Some(repo.full_name.as_str());
             let description = repo
                 .description
@@ -2972,6 +3310,7 @@ impl Launcher {
                 .unwrap_or_else(|| "（该仓库没有填写简介）".to_string());
             let repo_for_click = repo.full_name.clone();
             let install_button = if busy {
+                let label = if installed { "更新中…" } else { "安装中…" };
                 div()
                     .h(px(26.))
                     .px(px(10.))
@@ -2984,10 +3323,40 @@ impl Launcher {
                     .border_color(theme::white(0x12))
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
-                    .child("安装中…")
+                    .child(label)
+                    .into_any_element()
+            } else if pending_restart {
+                div()
+                    .id(SharedString::from(format!("market-restart-{}", repo.full_name)))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .bg(theme::tint(theme::ACCENT, 0x22))
+                    .border_1()
+                    .border_color(theme::tint(theme::ACCENT, 0x55))
+                    .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x33)))
+                    .text_size(px(11.5))
+                    .text_color(theme::accent())
+                    .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                        this.restart_launcher(cx);
+                    }))
+                    .child(svg().path("icons/rotate.svg").size(px(12.)).text_color(theme::accent()))
+                    .child("重启生效")
                     .into_any_element()
             } else {
-                let label = if installed { "重新安装" } else { "安装" };
+                let label = if update_available {
+                    "更新"
+                } else if installed {
+                    "重新安装"
+                } else {
+                    "安装"
+                };
+                let accent = update_available || !installed;
                 div()
                     .id(SharedString::from(format!("market-install-{}", repo.full_name)))
                     .h(px(26.))
@@ -2997,19 +3366,52 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .bg(if installed { theme::white(0x08) } else { theme::tint(theme::ACCENT, 0x26) })
+                    .bg(if accent { theme::tint(theme::ACCENT, 0x26) } else { theme::white(0x08) })
                     .border_1()
-                    .border_color(if installed { theme::white(0x14) } else { theme::tint(theme::ACCENT, 0x55) })
+                    .border_color(if accent { theme::tint(theme::ACCENT, 0x55) } else { theme::white(0x14) })
                     .when(any_busy, |el| el.opacity(0.5))
                     .hover(|style| style.bg(theme::white(0x18)))
                     .text_size(px(11.5))
-                    .text_color(if installed { theme::text_muted() } else { theme::accent() })
+                    .text_color(if accent { theme::accent() } else { theme::text_muted() })
                     .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, _window, cx| {
                         this.install_repo(repo_for_click.clone(), cx);
                     }))
                     .child(label)
                     .into_any_element()
             };
+
+            let mut heading_extra: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
+            if let Some(latest) = &latest_version {
+                heading_extra.push(
+                    div()
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .bg(theme::white(0x0A))
+                        .border_1()
+                        .border_color(theme::white(0x12))
+                        .text_size(px(10.))
+                        .text_color(theme::text_dim())
+                        .child(format!("v{latest}"))
+                        .into_any_element(),
+                );
+            }
+
+            let (installed_label, installed_color) = if installed {
+                if pending_restart {
+                    ("待重启生效".to_string(), rgb(theme::ACCENT))
+                } else if update_available {
+                    let latest = latest_version.clone().unwrap_or_default();
+                    (format!("可更新 v{latest}"), rgb(theme::WARN))
+                } else {
+                    ("已安装".to_string(), rgb(theme::SUCCESS))
+                }
+            } else {
+                (String::new(), rgb(theme::SUCCESS))
+            };
+
             market_rows.push(
                 div()
                     .w_full()
@@ -3053,6 +3455,7 @@ impl Launcher {
                                             .text_color(theme::text())
                                             .child(repo.full_name.clone()),
                                     )
+                                    .children(heading_extra)
                                     .child(
                                         div()
                                             .text_size(px(10.5))
@@ -3074,8 +3477,8 @@ impl Launcher {
                             div()
                                 .flex_none()
                                 .text_size(px(10.5))
-                                .text_color(rgb(theme::SUCCESS))
-                                .child("已安装"),
+                                .text_color(installed_color)
+                                .child(installed_label),
                         )
                     })
                     .child(install_button)
@@ -3205,8 +3608,8 @@ impl Launcher {
         self.render_settings_scroll(content)
     }
 
-    fn render_settings_footer(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let right = if let Some(notice) = &self.notice {
+    fn render_settings_footer(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        let status = if let Some(notice) = &self.notice {
             let is_error = notice.contains("失败") || notice.contains("无法") || notice.contains("错误");
             let color = if is_error { rgb(theme::WARN) } else { rgb(theme::SUCCESS) };
             div()
@@ -3223,6 +3626,35 @@ impl Launcher {
                 .child("更改会自动保存")
                 .into_any_element()
         };
+        let restart_hint = self.restart_hint;
+        let restart_color = if restart_hint { theme::accent() } else { theme::text_muted() };
+        let restart_button = div()
+            .id("settings-restart")
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if restart_hint {
+                theme::tint(theme::ACCENT, 0x55)
+            } else {
+                theme::white(0x14)
+            })
+            .bg(if restart_hint {
+                theme::tint(theme::ACCENT, 0x22)
+            } else {
+                theme::white(0x07)
+            })
+            .hover(|style| style.bg(theme::white(0x18)))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                this.restart_launcher(cx);
+            }))
+            .child(svg().path("icons/rotate.svg").size(px(11.)).text_color(restart_color))
+            .child(div().text_size(px(11.)).text_color(restart_color).child("重启 Kite"))
+            .into_any_element();
         div()
             .h(px(36.))
             .w_full()
@@ -3232,7 +3664,7 @@ impl Launcher {
             .items_center()
             .justify_between()
             .child(hint("Esc", "返回搜索"))
-            .child(right)
+            .child(div().flex().items_center().gap(px(10.)).child(status).child(restart_button))
             .into_any_element()
     }
 
@@ -3336,6 +3768,79 @@ impl Launcher {
     }
 
     fn render_search(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        if let Some(active) = &self.active_extension {
+            let icon = active.icon.clone();
+            let accent = active.accent;
+            let name = active.name.clone();
+            let keyword = active.keyword.clone();
+            let settings_button = self.settings_button(cx);
+            let tab = div()
+                .h(px(38.))
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(8.))
+                .pr(px(6.))
+                .rounded(px(10.))
+                .bg(theme::white(0x0A))
+                .border_1()
+                .border_color(theme::white(0x14))
+                .child(icon_tile(&icon, accent, 22., 6., 12.))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(theme::text_dim())
+                        .child(keyword),
+                )
+                .child(
+                    div()
+                        .id("extension-close")
+                        .size(px(22.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::white(0x18)))
+                        .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                            this.close_extension_by_user(cx);
+                        }))
+                        .child(svg().path("icons/close.svg").size(px(10.)).text_color(theme::text_muted())),
+                );
+            return div()
+                .pt(px(12.))
+                .px(px(12.))
+                .pb(px(8.))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(tab)
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(kbd("Esc"))
+                        .child(div().text_size(px(11.)).text_color(theme::text_dim()).child("返回搜索")),
+                )
+                .child(settings_button)
+                .into_any_element();
+        }
         let clear_button = if self.content.is_empty() {
             div().size(px(0.)).into_any_element()
         } else {
@@ -3378,6 +3883,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(10.))
                     .px(px(12.))
+                    .cursor_text()
                     .child(svg().path("icons/search.svg").size(px(17.)).text_color(theme::text_dim()))
                     .child(
                         div()
@@ -3401,34 +3907,6 @@ impl Launcher {
                     )
                     .child(settings_button),
             )
-            .into_any_element()
-    }
-
-    fn render_extension_header(&mut self, _cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let Some(active) = &self.active_extension else {
-            return div().into_any_element();
-        };
-        let icon = active.icon.clone();
-        let accent = active.accent;
-        let name = active.name.clone();
-        let keyword = active.keyword.clone();
-        div()
-            .h(px(32.))
-            .w_full()
-            .flex_none()
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(icon_tile(&icon, accent, 20., 5., 11.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(name),
-            )
-            .child(kbd(keyword))
             .into_any_element()
     }
 
@@ -3901,13 +4379,8 @@ impl Launcher {
         }
 
         let search = self.render_search(cx);
-        let header = if self.active_extension.is_some() {
-            Some(self.render_extension_header(cx))
-        } else {
-            None
-        };
         let body = self.render_body(cx);
-        card.child(search).children(header).child(body).into_any_element()
+        card.child(search).child(body).into_any_element()
     }
 }
 

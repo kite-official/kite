@@ -8,10 +8,11 @@
 use crate::launcher::{Launcher, SettingsField};
 use crate::theme;
 use kite_sdk::gpui::{
-    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, Hsla, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, PaintQuad, Pixels, ScrollDelta, ScrollEvent, ShapedLine,
-    Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, rgba, size,
+    App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, Hsla, LayoutId, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, PaintQuad,
+    Pixels, ScrollDelta, ScrollEvent, ShapedLine, Style, TextRun, UnderlineStyle, Window, fill,
+    point, px, relative, rgba, size,
 };
 use kite_sdk::{
     MODIFIER_ALT, MODIFIER_CONTROL, MODIFIER_FUNCTION, MODIFIER_PLATFORM, MODIFIER_SHIFT,
@@ -283,6 +284,7 @@ impl Element for ExtensionInputElement {
 }
 
 pub struct PrepaintState {
+    pub hitbox: Hitbox,
     pub line: Option<ShapedLine>,
     pub cursor: Option<PaintQuad>,
     pub selection: Option<PaintQuad>,
@@ -399,7 +401,9 @@ impl Element for InputElement {
             )
         };
 
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         PrepaintState {
+            hitbox,
             line: Some(line),
             cursor,
             selection,
@@ -417,6 +421,7 @@ impl Element for InputElement {
         cx: &mut App,
     ) {
         let focus_handle = self.launcher.read(cx).focus_handle.clone();
+        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
 
         // Mouse selection: drag inside the field to highlight, release to stop.
         let launcher = self.launcher.clone();
@@ -499,6 +504,7 @@ pub struct SettingsSearchElement {
 }
 
 pub struct SettingsSearchPrepaint {
+    pub hitbox: Hitbox,
     pub line: Option<ShapedLine>,
     pub cursor: Option<PaintQuad>,
 }
@@ -570,7 +576,9 @@ impl Element for SettingsSearchElement {
         } else {
             None
         };
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         SettingsSearchPrepaint {
+            hitbox,
             line: Some(line),
             cursor,
         }
@@ -587,6 +595,7 @@ impl Element for SettingsSearchElement {
         cx: &mut App,
     ) {
         let focus_handle = self.launcher.read(cx).focus_handle.clone();
+        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         let launcher = self.launcher.clone();
         let field = self.field;
         let focus_for_down = focus_handle.clone();

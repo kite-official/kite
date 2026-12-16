@@ -30,7 +30,12 @@ use kite_sdk::gpui::{
 };
 use launcher::{Launcher, WIN_H_COMPACT, WIN_W};
 use std::cell::RefCell;
+use std::process::Command;
 use std::rc::Rc;
+
+/// Argument passed to the freshly spawned instance so it waits for this
+/// process to release the single-instance mutex before starting.
+const WAIT_PID_ARG: &str = "--wait-pid=";
 
 /// A single running instance is enforced with a named mutex so repeated
 /// launches do not spawn a second tray-less process.
@@ -46,6 +51,35 @@ fn acquire_single_instance() -> bool {
         }
         GetLastError() != ERROR_ALREADY_EXISTS
     }
+}
+
+/// Wait for a previous Kite process to exit (used by the restart helper so
+/// the fresh instance can take over the single-instance mutex).
+fn wait_for_process_exit(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+
+    // SYNCHRONIZE (0x00100000): wait-only access right for OpenProcess.
+    const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE_ACCESS, 0, pid);
+        if !handle.is_null() {
+            WaitForSingleObject(handle, 8000);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// Spawn a fresh copy of the running launcher (without `--hidden`, so the
+/// window is shown) and let the caller quit this process.
+pub(crate) fn relaunch() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| format!("无法获取程序路径：{error}"))?;
+    Command::new(&exe)
+        .arg(format!("{WAIT_PID_ARG}{}", std::process::id()))
+        .spawn()
+        .map_err(|error| format!("无法启动新实例：{error}"))?;
+    Ok(())
 }
 
 fn register_key_bindings(cx: &mut App) {
@@ -75,6 +109,15 @@ fn main() {
     // tray icon, so an automated run never interferes with a Kite instance
     // the user is already running.
     let test_mode = std::env::var_os("KITE_TEST_MODE").is_some();
+
+    // Restart helper: wait for the old process to exit so the single-instance
+    // mutex is free by the time we try to acquire it.
+    if let Some(pid) = std::env::args().skip(1).find_map(|arg| {
+        arg.strip_prefix(WAIT_PID_ARG)
+            .and_then(|value| value.parse::<u32>().ok())
+    }) {
+        wait_for_process_exit(pid);
+    }
 
     if !test_mode && !acquire_single_instance() {
         eprintln!("[kite] 已有实例在运行，退出。");
