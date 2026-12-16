@@ -1910,6 +1910,7 @@ impl Launcher {
             return;
         };
         let view = active.view.clone();
+        let mouse = active.mouse;
         let meta = DetachedMeta {
             name: active.name.clone(),
             icon: active.icon.clone(),
@@ -1942,7 +1943,9 @@ impl Launcher {
             *slot_for_window.borrow_mut() = Some(window.window_handle());
             let slot_for_view = slot_for_window.clone();
             let meta_for_view = meta.clone();
-            cx.new(move |cx| DetachedExtension::new(cx, view_for_new, meta_for_view, slot_for_view))
+            cx.new(move |cx| {
+                DetachedExtension::new(cx, view_for_new, meta_for_view, slot_for_view, mouse)
+            })
         });
         cx.spawn(async move |_this, _cx| {
             if let Err(error) = opening.await {

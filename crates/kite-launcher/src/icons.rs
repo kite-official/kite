@@ -19,10 +19,12 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    ExtractIconExW, SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_PIDL,
+    ExtractIconExW, SHGetFileInfoW, SHGetImageList, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHIL_EXTRALARGE, SHIL_JUMBO,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+};
 use std::path::Path;
 
 pub struct AppIcons {
@@ -172,11 +174,102 @@ fn utf16_to_string(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..len])
 }
 
+/// Edge length of cached app-icon PNGs. The UI draws icons at 36 logical
+/// pixels; 64 px keeps detailed icons (Zed, IDEA, ...) crisp on high-DPI
+/// displays instead of upscaling the shell's 32×32 large icon.
+const ICON_PNG_SIZE: u32 = 64;
+const IID_IIMAGE_LIST: GUID = GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
+const ILD_TRANSPARENT: u32 = 1;
+
+/// Fetch `index` from the shell's jumbo (256 px) system image list, falling
+/// back to the extra-large (48 px) list. Returned HICON must be destroyed.
+unsafe fn hicon_from_image_list(index: i32) -> Option<HICON> {
+    if index < 0 {
+        return None;
+    }
+    unsafe {
+        for shil in [SHIL_JUMBO, SHIL_EXTRALARGE] {
+            let mut list: *mut c_void = std::ptr::null_mut();
+            let hr = SHGetImageList(shil as i32, &IID_IIMAGE_LIST, &mut list);
+            if hr < 0 || list.is_null() {
+                continue;
+            }
+            // IImageList::GetIcon is slot 10 after IUnknown and the 7 list
+            // mutation/draw methods (see commctrl.h).
+            let vtable = *(list as *const *const *const c_void);
+            let get_icon: unsafe extern "system" fn(*mut c_void, i32, u32, *mut HICON) -> i32 =
+                std::mem::transmute(*vtable.add(10));
+            let mut hicon: HICON = std::ptr::null_mut();
+            let hr = get_icon(list, index, ILD_TRANSPARENT, &mut hicon);
+            com_release(list);
+            if hr == 0 && !hicon.is_null() {
+                return Some(hicon);
+            }
+        }
+    }
+    None
+}
+
+unsafe fn shell_system_index_ptr(path: *const u16, flags: u32) -> Option<i32> {
+    unsafe {
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        let ok = SHGetFileInfoW(
+            path,
+            0,
+            &mut info,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags | SHGFI_SYSICONINDEX,
+        );
+        if ok != 0 {
+            Some(info.iIcon)
+        } else {
+            None
+        }
+    }
+}
+
+unsafe fn shell_system_index(wide_path: &[u16], flags: u32) -> Option<i32> {
+    unsafe { shell_system_index_ptr(wide_path.as_ptr(), flags) }
+}
+
 /// Icon for a regular file (exe / dll / ico / ...), without the shortcut
 /// overlay badge that the shell adds to `.lnk` icons.
 fn icon_png_from_file(path: &str, icon_index: i32) -> Option<Vec<u8>> {
     let wide_path = wide(path);
     unsafe {
+        // Ask for a 64 px icon directly so multi-resolution resources (most
+        // modern apps ship 48/64/256 px entries) are decoded at their native
+        // detail. `PrivateExtractIconsW` also honours explicit icon indexes.
+        let mut large: HICON = std::ptr::null_mut();
+        let mut icon_id = 0u32;
+        let count = PrivateExtractIconsW(
+            wide_path.as_ptr(),
+            icon_index,
+            ICON_PNG_SIZE as i32,
+            ICON_PNG_SIZE as i32,
+            &mut large,
+            &mut icon_id,
+            1,
+            0,
+        );
+        if count > 0 && !large.is_null() {
+            let png = hicon_to_png(large);
+            DestroyIcon(large);
+            if png.is_some() {
+                return png;
+            }
+        }
+        if icon_index == 0 {
+            if let Some(index) = shell_system_index(&wide_path, 0) {
+                if let Some(hicon) = hicon_from_image_list(index) {
+                    let png = hicon_to_png(hicon);
+                    DestroyIcon(hicon);
+                    if png.is_some() {
+                        return png;
+                    }
+                }
+            }
+        }
         if icon_index > 0 {
             let mut large: HICON = std::ptr::null_mut();
             let count = ExtractIconExW(wide_path.as_ptr(), icon_index, &mut large, std::ptr::null_mut(), 1);
@@ -194,6 +287,15 @@ fn icon_png_from_file(path: &str, icon_index: i32) -> Option<Vec<u8>> {
 
 unsafe fn shell_icon_png(wide_path: &[u16]) -> Option<Vec<u8>> {
     unsafe {
+        if let Some(index) = shell_system_index(wide_path, 0) {
+            if let Some(hicon) = hicon_from_image_list(index) {
+                let png = hicon_to_png(hicon);
+                DestroyIcon(hicon);
+                if png.is_some() {
+                    return png;
+                }
+            }
+        }
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let ok = SHGetFileInfoW(
             wide_path.as_ptr(),
@@ -221,7 +323,7 @@ fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
     // icon location) instead so app icons stay clean.
     if let Some((target, icon_location, icon_index)) = resolve_shortcut(&expanded) {
         let icon_location = expand_env(icon_location.trim());
-        if !icon_location.is_empty() {
+        if !icon_location.is_empty() && !Path::new(&icon_location).is_dir() {
             if let Some(png) = icon_png_from_file(&icon_location, icon_index) {
                 return Some(png);
             }
@@ -250,6 +352,19 @@ fn icon_png_from_app_id(app_id: &str) -> Option<Vec<u8>> {
         );
         if hr < 0 || pidl.is_null() {
             return None;
+        }
+        // Prefer the shell's high-resolution system image list so the icon is
+        // crisp on high-DPI displays.
+        if let Some(index) = shell_system_index_ptr(pidl as *const u16, SHGFI_PIDL) {
+            if let Some(hicon) = hicon_from_image_list(index) {
+                let png = hicon_to_png(hicon);
+                DestroyIcon(hicon);
+                CoTaskMemFree(pidl as *mut c_void);
+                if png.is_some() {
+                    return png;
+                }
+                return None;
+            }
         }
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let ok = SHGetFileInfoW(
@@ -399,7 +514,21 @@ unsafe fn convert_icon_bitmaps(info: &ICONINFO) -> Option<Vec<u8>> {
         }
         DeleteDC(hdc);
 
-        let image = image::RgbaImage::from_raw(width as u32, height as u32, buffer)?;
+        let mut image = image::RgbaImage::from_raw(width as u32, height as u32, buffer)?;
+        // Downscale 256 px jumbo icons to the cached size; never upscale a
+        // 32 px fallback (the UI scales it itself).
+        let longest = image.width().max(image.height());
+        if longest > ICON_PNG_SIZE {
+            let scale = ICON_PNG_SIZE as f32 / longest as f32;
+            let new_width = ((image.width() as f32 * scale).round() as u32).max(1);
+            let new_height = ((image.height() as f32 * scale).round() as u32).max(1);
+            image = image::imageops::resize(
+                &image,
+                new_width,
+                new_height,
+                image::imageops::FilterType::Lanczos3,
+            );
+        }
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)

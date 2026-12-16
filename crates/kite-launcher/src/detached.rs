@@ -6,7 +6,9 @@
 
 use crate::actions;
 use crate::hitkit;
+use crate::input_element::ExtensionMouseElement;
 use crate::launcher::icon_tile;
+use crate::plugins::ExtensionMouseFn;
 use crate::theme;
 use kite_sdk::gpui::{
     AnyWindowHandle, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -28,6 +30,8 @@ pub struct DetachedMeta {
 pub struct DetachedExtension {
     view: Entity<HostView>,
     meta: DetachedMeta,
+    /// Optional `kite_extension_mouse_v1` entry point of the hosted extension.
+    mouse: Option<ExtensionMouseFn>,
     pinned: bool,
     focus_handle: FocusHandle,
     _window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
@@ -41,6 +45,7 @@ impl DetachedExtension {
         view: Entity<HostView>,
         meta: DetachedMeta,
         window_slot: Rc<RefCell<Option<AnyWindowHandle>>>,
+        mouse: Option<ExtensionMouseFn>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
@@ -64,6 +69,7 @@ impl DetachedExtension {
         Self {
             view,
             meta,
+            mouse,
             pinned: false,
             focus_handle,
             _window_slot: window_slot,
@@ -239,6 +245,7 @@ impl Render for DetachedExtension {
         let top = self.render_top_bar(cx);
         let view = self.view.clone();
         let focus_handle = self.focus_handle.clone();
+        let mouse = self.mouse;
 
         div()
             .id("detached-root")
@@ -263,15 +270,6 @@ impl Render for DetachedExtension {
                     .bg(theme::card_background())
                     .border_1()
                     .border_color(theme::white(0x18))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(0.))
-                            .left(px(0.))
-                            .right(px(0.))
-                            .h(px(1.))
-                            .bg(theme::hairline_gradient()),
-                    )
                     .child(top)
                     .child(
                         div()
@@ -282,6 +280,9 @@ impl Render for DetachedExtension {
                             .pb(px(14.))
                             .flex()
                             .flex_col()
+                            .when_some(mouse, |el, mouse| {
+                                el.child(ExtensionMouseElement { mouse })
+                            })
                             .child(
                                 div()
                                     .flex_1()

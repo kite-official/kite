@@ -6,6 +6,7 @@
 //! single-line search field at the root of the launcher view.
 
 use crate::launcher::{Launcher, SettingsField};
+use crate::plugins::ExtensionMouseFn;
 use crate::theme;
 use kite_sdk::gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
@@ -186,12 +187,123 @@ fn forward_mouse(
         let Some(mouse) = launcher.read(cx).extension_mouse_fn() else {
             return;
         };
-        FORWARDING_MOUSE.store(true, Ordering::SeqCst);
-        let _guard = ForwardingGuard;
-        // SAFETY: the symbol comes from the loaded extension DLL and takes the
-        // window / app it is handed here.
-        unsafe { mouse(&payload, window, cx) };
+        dispatch_forwarded_mouse(mouse, payload, window, cx);
     });
+}
+
+/// Re-dispatch a queued event inside the extension DLL. The guard stops the
+/// re-dispatched event from being forwarded back into the DLL by our own
+/// window-level listeners.
+fn dispatch_forwarded_mouse(
+    mouse: ExtensionMouseFn,
+    payload: MouseEventPayload,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if FORWARDING_MOUSE.load(Ordering::SeqCst) {
+        return;
+    }
+    FORWARDING_MOUSE.store(true, Ordering::SeqCst);
+    let _guard = ForwardingGuard;
+    // SAFETY: the symbol comes from the loaded extension DLL and takes the
+    // window / app it is handed here.
+    unsafe { mouse(&payload, window, cx) };
+}
+
+/// Queue a mouse event directly for an extension's exported mouse entry point.
+/// Used by the detached window, which has no `Launcher` entity of its own.
+pub fn forward_mouse_to(
+    mouse: ExtensionMouseFn,
+    payload: MouseEventPayload,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if FORWARDING_MOUSE.load(Ordering::SeqCst) {
+        return;
+    }
+    window.defer(cx, move |window, cx| {
+        dispatch_forwarded_mouse(mouse, payload, window, cx);
+    });
+}
+
+/// Invisible zero-height element that forwards mouse events to an extension's
+/// `kite_extension_mouse_v1` entry point. The detached extension window hosts
+/// the extension's `HostView` without the launcher's `ExtensionInputElement`,
+/// so without this element clicks inside the extension view would do nothing
+/// (the launcher and the DLL link separate copies of gpui, so only events
+/// re-dispatched inside the DLL reach the extension's listeners).
+pub struct ExtensionMouseElement {
+    pub mouse: ExtensionMouseFn,
+}
+
+impl Element for ExtensionMouseElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = px(0.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let mouse = self.mouse;
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse_to(mouse, move_payload(event), window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse_to(mouse, down_payload(event), window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse_to(mouse, up_payload(event), window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase.bubble() {
+                forward_mouse_to(mouse, scroll_payload(event), window, cx);
+            }
+        });
+    }
 }
 
 impl Element for ExtensionInputElement {
