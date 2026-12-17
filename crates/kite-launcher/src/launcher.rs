@@ -41,7 +41,7 @@ pub const WIN_H_EXT: f32 = 684.;
 const MAX_RESULTS: usize = 80;
 /// Prompt copied from the extension store entries so users can paste it into
 /// any AI agent together with their feature request.
-const SKILL_PROMPT: &str = "请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>\nhttps://kite-official.github.io/kite/SKILL.md";
+const GUIDE_PROMPT: &str = "请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>\nhttps://kite-official.github.io/GUIDE.md";
 
 // ---------------------------------------------------------------------------
 // Settings toggles
@@ -2165,9 +2165,9 @@ impl Launcher {
     // Action handlers
     // -----------------------------------------------------------------------
 
-    /// Copy the SKILL.md extension-development prompt to the clipboard.
-    fn copy_skill_prompt(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(SKILL_PROMPT.to_string()));
+    /// Copy the GUIDE.md extension-development prompt to the clipboard.
+    fn copy_guide_prompt(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(GUIDE_PROMPT.to_string()));
         self.notice = Some("已复制插件开发提示词，可粘贴给任意 AI Agent 并替换需求占位".to_string());
         cx.notify();
     }
@@ -3406,7 +3406,7 @@ impl Launcher {
             .bg(theme::tint(theme::ACCENT, 0x16))
             .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x2C)))
             .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                this.copy_skill_prompt(cx);
+                this.copy_guide_prompt(cx);
             }))
             .child(svg().path("icons/clipboard.svg").size(px(11.)).text_color(theme::accent()))
             .child(div().text_size(px(11.)).text_color(theme::accent()).child("复制开发提示词"));
@@ -3543,12 +3543,12 @@ impl Launcher {
                                 .text_color(theme::accent())
                                 .on_click(cx.listener(
                                     |this: &mut Launcher, _: &ClickEvent, _window, cx| {
-                                        this.copy_skill_prompt(cx);
+                                        this.copy_guide_prompt(cx);
                                     },
                                 ))
                                 .child(svg().path("icons/clipboard.svg").size(px(11.)).text_color(theme::accent()))
                                 .child(
-                                    "没有找到想要的扩展？复制 SKILL.md 提示词，粘贴给任意 AI Agent 帮你开发扩展",
+                                    "没有找到想要的扩展？复制开发指引提示词，粘贴给任意 AI Agent 帮你开发扩展",
                                 ),
                         )
                         .into_any_element(),

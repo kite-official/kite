@@ -2,13 +2,13 @@
 
 Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入扩展关键字进入扩展提供的自定义原生界面。整个界面由 GPUI 直接通过 D3D11 绘制，**不使用 WebView**，常驻低占用。
 
-官网：<https://kite-official.github.io/kite/> · 扩展开发指南（SKILL.md）：<https://kite-official.github.io/kite/SKILL.md>
+官网：<https://kite-official.github.io/> · 扩展开发指南（GUIDE.md）：<https://kite-official.github.io/GUIDE.md>
 
-![Kite 主界面](docs/assets/hero-search.png)
+![Kite 主界面](https://kite-official.github.io/assets/hero-search.png)
 
 <p align="center">
-  <img src="docs/assets/settings-general.png" width="49%" alt="设置 · 常规（可配置全局热键）" />
-  <img src="docs/assets/store.png" width="49%" alt="设置 · 扩展商店" />
+  <img src="https://kite-official.github.io/assets/settings-general.png" width="49%" alt="设置 · 常规（可配置全局热键）" />
+  <img src="https://kite-official.github.io/assets/store.png" width="49%" alt="设置 · 扩展商店" />
 </p>
 
 ## 功能
@@ -22,7 +22,7 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
 - **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。
 - **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「复制开发提示词」入口，搜索无结果时也会提供一键复制入口，复制托管在官网的 [SKILL.md](https://kite-official.github.io/kite/SKILL.md) 配套提示词并粘贴给任意 AI Agent，即可按照指引开发自己的扩展。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「复制开发提示词」入口，搜索无结果时也会提供一键复制入口，复制托管在官网的 [GUIDE.md](https://kite-official.github.io/GUIDE.md) 配套提示词并粘贴给任意 AI Agent，即可按照指引开发自己的扩展。
 - **官方扩展**（均已发布，可直接从商店安装）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
@@ -75,13 +75,13 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 
 | 扩展商店无结果提示 | JSON 编辑器与独立窗口 |
 | --- | --- |
-| ![扩展商店空结果](docs/assets/store-empty.png) | ![JSON 编辑器](docs/assets/json-editor.png) |
+| ![扩展商店空结果](https://kite-official.github.io/assets/store-empty.png) | ![JSON 编辑器](https://kite-official.github.io/assets/json-editor.png) |
 
 | 色彩转换 | 系统监控 | 番茄钟 |
 | --- | --- | --- |
-| ![色彩转换](docs/assets/color.png) | ![系统监控](docs/assets/monitor.png) | ![番茄钟](docs/assets/focus.png) |
+| ![色彩转换](https://kite-official.github.io/assets/color.png) | ![系统监控](https://kite-official.github.io/assets/monitor.png) | ![番茄钟](https://kite-official.github.io/assets/focus.png) |
 
-更多界面与截图见官网 <https://kite-official.github.io/kite/>。
+更多界面与截图见官网 <https://kite-official.github.io/>。
 
 ## 从源码构建
 
@@ -124,13 +124,13 @@ python tools/package.py `
 
 ## 开发扩展
 
-> **借助任意 AI Agent 快速开发**：官网托管了一份面向 Agent 的完整开发指南 [SKILL.md](https://kite-official.github.io/kite/SKILL.md)（源文件 [`docs/SKILL.md`](docs/SKILL.md)），涵盖模板仓库创建、`Extension` trait 与 `export_extension!` 写法、`kite-sdk` API、鼠标/键盘事件转发、本地联调、GitHub Actions 构建发布以及上架扩展商店的完整流程。把它交给 Claude Code、Codex、Cursor、WorkBuddy 等任意 Agent 即可从零完成一个扩展。
+> **借助任意 AI Agent 快速开发**：官网托管了一份面向 Agent 的完整开发指南 [GUIDE.md](https://kite-official.github.io/GUIDE.md)（源文件 [`GUIDE.md`](https://github.com/kite-official/kite-official.github.io/blob/main/GUIDE.md)），涵盖模板仓库创建、`Extension` trait 与 `export_extension!` 写法、`kite-sdk` API、鼠标/键盘事件转发、本地联调、GitHub Actions 构建发布以及上架扩展商店的完整流程。把它交给 Claude Code、Codex、Cursor、WorkBuddy 等任意 Agent 即可从零完成一个扩展。
 >
 > 官网开发区块和扩展商店（标题栏按钮与搜索无结果提示）都提供「复制提示词」按钮，点击后会把下面这段提示词复制到剪贴板，粘贴给 Agent 并替换需求占位即可：
 >
 > ```text
 > 请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>
-> https://kite-official.github.io/kite/SKILL.md
+> https://kite-official.github.io/GUIDE.md
 > ```
 
 ### 从模板开始
@@ -174,12 +174,9 @@ cargo build -p kite-launcher -p kite-ext-color
 
 ## 仓库结构
 
+> 官网、GUIDE.md 与截图托管在独立仓库 [`kite-official/kite-official.github.io`](https://github.com/kite-official/kite-official.github.io)：<https://kite-official.github.io/>
+
 ```text
-docs/
-  index.html      GitHub Pages 官网首页
-  style.css       官网样式
-  SKILL.md        面向 AI Agent / 开发者的扩展开发指南（托管于官网 /SKILL.md）
-  assets/         官网与 README 使用的界面截图
 crates/
   kite-core/      无 UI 依赖的核心：搜索与排序、拼音、计算器、设置/工具数据、
                   开始菜单索引、UWP 应用、使用统计、启动动作
