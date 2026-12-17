@@ -272,29 +272,20 @@
               打上 <code>kite-ext</code> 主题上架扩展商店，全流程一步到位。
             </p>
             <p>
-              把下面这条链接直接丢给任意 Agent（Claude Code、Codex、Cursor、WorkBuddy…），或者先自己读一遍：
-              <a href="SKILL.md" style="color:#a8bcff;font-weight:600">https://kite-official.github.io/kite/SKILL.md</a>
+              点击下面的按钮复制提示词，把它和你的需求一起粘贴给任意 Agent（Claude Code、Codex、Cursor、WorkBuddy…）即可开始；
+              也可以先自己读一遍 <a href="SKILL.md" style="color:#a8bcff;font-weight:600">SKILL.md</a>。
             </p>
             <div class="dev-actions">
-              <a class="btn primary" href="SKILL.md">打开 SKILL.md</a>
-              <a class="btn" href="https://github.com/kite-official/kite-ext-color" target="_blank" rel="noreferrer">扩展模板仓库</a>
-              <a class="btn ghost" href="https://github.com/kite-official/kite" target="_blank" rel="noreferrer">SDK 源码</a>
+              <button class="btn primary" id="copy-prompt" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span class="label">复制 Agent 提示词</span>
+              </button>
+              <a class="btn" href="SKILL.md">直接查看 SKILL.md</a>
+              <a class="btn ghost" href="https://github.com/kite-official/kite-ext-color" target="_blank" rel="noreferrer">扩展模板仓库</a>
             </div>
           </div>
-          <div class="code-card">
-<span class="c-dim"># 1. 让 Agent 阅读开发指南</span><br />
-<span class="c-green">curl</span> -O https://kite-official.github.io/kite/SKILL.md<br />
-<br />
-<span class="c-dim"># 2. 从模板创建你的扩展仓库</span><br />
-<span class="c-green">gh</span> repo create you/kite-ext-my-tool \<br />
-&nbsp;&nbsp;--template kite-official/kite-ext-color --public --clone<br />
-<br />
-<span class="c-dim"># 3. 实现 Extension 并推送标签，CI 自动编译发布</span><br />
-<span class="c-green">git</span> tag v0.1.0 &amp;&amp; <span class="c-green">git</span> push origin main --tags<br />
-<br />
-<span class="c-dim"># 4. 上架扩展商店：加上 kite-ext 主题</span><br />
-<span class="c-green">gh</span> repo edit you/kite-ext-my-tool --add-topic <span class="c-accent">kite-ext</span>
-          </div>
+          <div class="code-card" id="agent-prompt">请根据以下指引帮我开发一款 kite 插件，需求是：&lt;你的需求写这里&gt;
+https://kite-official.github.io/kite/SKILL.md</div>
         </div>
       </div>
     </section>
@@ -350,5 +341,33 @@
       </div>
     </div>
   </footer>
+  <script>
+    (function () {
+      var button = document.getElementById('copy-prompt');
+      if (!button) return;
+      var label = button.querySelector('.label');
+      var original = label.textContent;
+      function fallbackCopy(text) {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        area.remove();
+      }
+      button.addEventListener('click', function () {
+        var text = document.getElementById('agent-prompt').textContent.trim();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(function () { fallbackCopy(text); });
+        } else {
+          fallbackCopy(text);
+        }
+        label.textContent = '已复制，去粘贴给 Agent ✓';
+        setTimeout(function () { label.textContent = original; }, 2200);
+      });
+    })();
+  </script>
 </body>
 </html>

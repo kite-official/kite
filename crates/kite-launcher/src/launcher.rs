@@ -39,8 +39,9 @@ pub const WIN_W: f32 = 780.;
 pub const WIN_H_COMPACT: f32 = 514.;
 pub const WIN_H_EXT: f32 = 684.;
 const MAX_RESULTS: usize = 80;
-/// Hosted plugin development guide (GitHub Pages, raw Markdown).
-const SKILL_MD_URL: &str = "https://kite-official.github.io/kite/SKILL.md";
+/// Prompt copied from the extension store entries so users can paste it into
+/// any AI agent together with their feature request.
+const SKILL_PROMPT: &str = "请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>\nhttps://kite-official.github.io/kite/SKILL.md";
 
 // ---------------------------------------------------------------------------
 // Settings toggles
@@ -2164,16 +2165,11 @@ impl Launcher {
     // Action handlers
     // -----------------------------------------------------------------------
 
-    /// Open an external URL in the default browser and dismiss the launcher.
-    fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let action = Action::OpenUri(url.to_string());
-        match kite_core::launch::execute(&action) {
-            Ok(()) => self.hide(window, cx),
-            Err(error) => {
-                self.notice = Some(format!("无法打开链接：{error}"));
-                cx.notify();
-            }
-        }
+    /// Copy the SKILL.md extension-development prompt to the clipboard.
+    fn copy_skill_prompt(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(SKILL_PROMPT.to_string()));
+        self.notice = Some("已复制插件开发提示词，可粘贴给任意 AI Agent 并替换需求占位".to_string());
+        cx.notify();
     }
 
     fn on_up(&mut self, _: &actions::Up, _window: &mut Window, cx: &mut Context<Self>) {
@@ -3394,7 +3390,8 @@ impl Launcher {
             .child(svg().path("icons/update.svg").size(px(11.)).text_color(theme::text_muted()))
             .child(div().text_size(px(11.)).text_color(theme::text_muted()).child(refresh_label));
 
-        // Persistent entry point to the hosted plugin development guide.
+        // Persistent entry point: copies the agent prompt for developing a
+        // Kite extension instead of navigating away.
         let skill_link = div()
             .id("market-skill-link")
             .h(px(22.))
@@ -3408,11 +3405,11 @@ impl Launcher {
             .border_color(theme::tint(theme::ACCENT, 0x40))
             .bg(theme::tint(theme::ACCENT, 0x16))
             .hover(|style| style.bg(theme::tint(theme::ACCENT, 0x2C)))
-            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
-                this.open_external_url(SKILL_MD_URL, window, cx);
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                this.copy_skill_prompt(cx);
             }))
-            .child(svg().path("icons/code.svg").size(px(11.)).text_color(theme::accent()))
-            .child(div().text_size(px(11.)).text_color(theme::accent()).child("插件开发指南"));
+            .child(svg().path("icons/clipboard.svg").size(px(11.)).text_color(theme::accent()))
+            .child(div().text_size(px(11.)).text_color(theme::accent()).child("复制开发提示词"));
 
         let loaded_label = if market_loaded && !market_repos.is_empty() {
             if market_has_more {
@@ -3545,13 +3542,13 @@ impl Launcher {
                                 .text_size(px(11.5))
                                 .text_color(theme::accent())
                                 .on_click(cx.listener(
-                                    |this: &mut Launcher, _: &ClickEvent, window, cx| {
-                                        this.open_external_url(SKILL_MD_URL, window, cx);
+                                    |this: &mut Launcher, _: &ClickEvent, _window, cx| {
+                                        this.copy_skill_prompt(cx);
                                     },
                                 ))
-                                .child(svg().path("icons/code.svg").size(px(11.)).text_color(theme::accent()))
+                                .child(svg().path("icons/clipboard.svg").size(px(11.)).text_color(theme::accent()))
                                 .child(
-                                    "没有找到想要的扩展？查看插件开发指南，借助任意 Agent 开发你自己的扩展",
+                                    "没有找到想要的扩展？复制 SKILL.md 提示词，粘贴给任意 AI Agent 帮你开发扩展",
                                 ),
                         )
                         .into_any_element(),

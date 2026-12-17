@@ -22,7 +22,7 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
 - **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。
 - **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「插件开发指南」入口，搜索无结果时也会引导到托管在官网的 [SKILL.md](https://kite-official.github.io/kite/SKILL.md)，指导用户借助任意 AI Agent 开发自己的扩展。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「复制开发提示词」入口，搜索无结果时也会提供一键复制入口，复制托管在官网的 [SKILL.md](https://kite-official.github.io/kite/SKILL.md) 配套提示词并粘贴给任意 AI Agent，即可按照指引开发自己的扩展。
 - **官方扩展**（均已发布，可直接从商店安装）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
@@ -125,6 +125,13 @@ python tools/package.py `
 ## 开发扩展
 
 > **借助任意 AI Agent 快速开发**：官网托管了一份面向 Agent 的完整开发指南 [SKILL.md](https://kite-official.github.io/kite/SKILL.md)（源文件 [`docs/SKILL.md`](docs/SKILL.md)），涵盖模板仓库创建、`Extension` trait 与 `export_extension!` 写法、`kite-sdk` API、鼠标/键盘事件转发、本地联调、GitHub Actions 构建发布以及上架扩展商店的完整流程。把它交给 Claude Code、Codex、Cursor、WorkBuddy 等任意 Agent 即可从零完成一个扩展。
+>
+> 官网开发区块和扩展商店（标题栏按钮与搜索无结果提示）都提供「复制提示词」按钮，点击后会把下面这段提示词复制到剪贴板，粘贴给 Agent 并替换需求占位即可：
+>
+> ```text
+> 请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>
+> https://kite-official.github.io/kite/SKILL.md
+> ```
 
 ### 从模板开始
 

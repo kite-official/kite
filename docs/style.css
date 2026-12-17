@@ -134,6 +134,7 @@ code,
 }
 
 .btn.primary {
+  cursor: pointer;
   background: linear-gradient(135deg, #7c9cff, #5b7cff 55%, #22d3ee);
   border-color: transparent;
   color: #061021;
@@ -559,6 +560,8 @@ h2 {
 }
 
 .code-card {
+  white-space: pre-wrap;
+  word-break: break-word;
   background: rgba(7, 11, 22, 0.82);
   border: 1px solid var(--border);
   border-radius: 14px;
