@@ -51,6 +51,10 @@ pub struct AppSettings {
     /// Repository mapping for extensions installed from the marketplace.
     #[serde(default)]
     pub extension_sources: Vec<ExtensionSource>,
+    /// Search item ids favorited by the user, in the order they were added.
+    /// Shown first on the empty-query home grid.
+    #[serde(default)]
+    pub favorites: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -62,6 +66,7 @@ impl Default for AppSettings {
             pending_delete: Vec::new(),
             pending_replace: Vec::new(),
             extension_sources: Vec::new(),
+            favorites: Vec::new(),
         }
     }
 }

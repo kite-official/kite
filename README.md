@@ -17,6 +17,7 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 - **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存于 `%APPDATA%\Kite\settings.json`。
 - **图标**：开始菜单快捷方式与 UWP 应用通过 `SHGetFileInfoW` 提取真实图标（缓存为 PNG 交给 GPUI 渲染），系统设置 / 工具 / 内置命令使用内嵌 SVG 图标（`assets/icons/*.svg`），不再使用文字占位。
 - **搜索**：开始菜单快捷方式、UWP/商店应用（`Get-StartApps`）、约 58 个常用 Windows 设置页（`ms-settings:`）、22 个系统工具、内置命令。
+- **主界面网格与收藏**：空查询时展示主界面网格（仅图标 + 名称）：在搜索结果中右键即可「收藏 / 取消收藏」；收藏置顶并支持在主界面拖动图标手动调整顺序，其余按使用次数（次数相同按最近使用）排序，未使用过的条目按默认顺序排在后面，滚动到底自动加载下一页（无限向下滚动）。网格内支持方向键移动、回车启动，右键也可取消收藏或打开文件位置；收藏列表及手动顺序持久化在 `settings.json` 的 `favorites` 字段。
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
@@ -153,13 +154,13 @@ python tools/package.py `
 - `Extension` trait：`fn new(cx, host) -> Self`、`fn render(&mut self, window, cx) -> impl IntoElement`；
 - `export_extension!` 宏：导出 `ExtensionDescriptor` 与 `kite_extension_entry_v1` 入口；
 - `ExtensionHost`：`keyword()`、`args()`、`notify(cx)`（请求宿主重绘）、`close(cx)`（返回搜索；在独立窗口中则关闭该窗口）、`copy_to_clipboard(cx, text)`；宿主也可用 `HostView::set_on_close` 覆盖关闭行为（`Ctrl + D` 分离窗口即用此把 `close()` 接到窗口关闭）；
-- `kite_sdk::gpui` 与 `prelude`：固定为 `gpui 0.3.0`，保证扩展与启动器使用同一套 UI 类型。
+- `kite_sdk::gpui` 与 `prelude`：SDK 内置带补丁的 `gpui 0.3.0`（`crates/kite-sdk/gpui`，新增 `App::element_arena_handle` 解决扩展 DLL 元素 arena 泄漏），扩展只需依赖 `kite-sdk` 一个 crate，不需要单独声明 `gpui`，在代码里通过 `kite_sdk::gpui::...` 或 `use kite_sdk::prelude::*;` 直接写 GPUI 风格代码。
 
 图标约定：`assets/icons/` 下的 SVG 都通过 `assets.rs` 内嵌进启动器，可在设置项 / 工具 / 扩展声明中直接引用，例如 `icons/settings.svg`、`icons/wifi.svg`、`icons/palette.svg`（完整列表见 `assets/icons/`，可用名称另见 `crates/kite-launcher/src/assets.rs`）。
 
 扩展是完整的 GPUI 实体：可以使用 `canvas` 自绘、`cx.spawn` 异步任务（`cx.background_executor().timer(...)`）、`on_click` / `on_hover`、滚动容器等。当前宿主独占搜索框的键盘焦点，因此依赖文本输入的组件暂不能在扩展内获得键入；鼠标交互控件不受影响。
 
-> ABI 说明：扩展 DLL 与启动器通过 Rust 类型（`AnyElement`、callback）直接交互，没有稳定 ABI 层，所以必须版本严格一致。请通过 Actions 构建（工作流会把扩展放入与启动器完全相同的 Cargo 工作区），或本地把扩展目录放到 Kite 仓库的 `extensions/` 下一起构建。升级 Kite 后需要重新构建扩展。
+> 版本与 ABI 说明：`kite-sdk` 使用独立 semver（当前 `0.1.x`），不跟随 Kite 启动器版本；Kite 频繁发版只要未改动 SDK/ABI 就保持同一 SDK 版本。ABI 兼容规则为「主版本相同且扩展次版本不高于启动器次版本」，补丁版本与向后兼容的次版本新增不要求扩展重编；但扩展 DLL 与启动器仍通过 Rust 类型（`AnyElement`、callback）直接交互，没有完全稳定的跨编译器 ABI，因此同一 ABI 线内启动器保持固定的 gpui/工具链/Cargo profile，破坏性变更会提升 ABI 主版本。请通过 Actions 构建（工作流会把扩展放入与启动器完全相同的 Cargo 工作区），或本地把扩展目录放到 Kite 仓库的 `extensions/` 下一起构建。
 
 ### 本地联调（可选）
 
@@ -180,7 +181,8 @@ cargo build -p kite-launcher -p kite-ext-color
 crates/
   kite-core/      无 UI 依赖的核心：搜索与排序、拼音、计算器、设置/工具数据、
                   开始菜单索引、UWP 应用、使用统计、启动动作
-  kite-sdk/       扩展 SDK（Extension trait、export_extension! 宏、HostView ABI、ExtensionHost）
+  kite-sdk/       扩展 SDK（独立版本 0.1.x）：Extension trait、export_extension! 宏、HostView ABI、ExtensionHost；
+                  gpui/ 为内置的带补丁 gpui 0.3.0，扩展只依赖 kite-sdk 即可写 GPUI 代码
   kite-launcher/  启动器 GUI（基于 gpui 0.3.0）：窗口、搜索输入（InputElement）、
                   结果列表、扩展宿主、热键、插件加载、主题；
                   另含设置页（settings.rs）、托盘（tray.rs）、Win32 窗口增强
@@ -193,11 +195,6 @@ assets/
   kite.ico       由 icon.png 生成的多尺寸图标，build.rs 会把它嵌入 kite.exe 的 PE 资源
                  （开始菜单 / 桌面快捷方式、资源管理器与任务栏使用内嵌图标）
   shaders/       预编译的 GPUI D3D11 着色器（.cso）
-vendor/
-  gpui/          带最小补丁的 gpui 0.3.0（新增 App::element_arena_handle /
-                 ElementArenaHandle::scope）：扩展 DLL 静态链接自己的 gpui，
-                 通过它把元素分配写入启动器的每帧 element arena；否则 DLL 的
-                 thread-local fallback arena 永不清空，扩展视图每渲染一帧就泄漏
 tools/
   compile_shaders.py  用系统 d3dcompiler_47.dll 预编译着色器
   package.py          组装 Windows 发布 zip

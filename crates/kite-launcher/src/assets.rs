@@ -78,6 +78,7 @@ impl AssetSource for Assets {
             "icons/sliders.svg" => icon!("sliders.svg"),
             "icons/sound.svg" => icon!("sound.svg"),
             "icons/speech.svg" => icon!("speech.svg"),
+            "icons/star.svg" => icon!("star.svg"),
             "icons/storage.svg" => icon!("storage.svg"),
             "icons/sun.svg" => icon!("sun.svg"),
             "icons/taskbar.svg" => icon!("taskbar.svg"),

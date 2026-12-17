@@ -4,6 +4,7 @@
 //! usage statistics, arithmetic evaluation and process launching live here.
 
 pub mod calc;
+pub mod home;
 pub mod indexer;
 pub mod launch;
 pub mod pinyin;

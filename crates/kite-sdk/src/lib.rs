@@ -10,9 +10,13 @@
 //!
 //! Extension views are native GPUI elements created by the DLL. The DLL and
 //! the launcher must therefore be built with the same `kite-sdk` + `gpui`
-//! versions and a compatible Rust toolchain. Rebuild extensions after
-//! upgrading Kite; the loader rejects descriptors with a different
-//! [`ABI_VERSION`].
+//! versions and a compatible Rust toolchain. The SDK has its own version line
+//! ([`SDK_VERSION`]), independent from the launcher version: bug-fix and
+//! SDK-only releases bump it without changing the ABI, while
+//! [`ABI_VERSION`] follows `major.minor` rules checked by
+//! [`abi_is_compatible`] (same major, extension minor <= launcher minor).
+//! Breaking descriptor/callback changes bump [`ABI_MAJOR`] and require
+//! extensions to be rebuilt.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, Context, Entity, IntoElement, Render, WeakEntity, Window, div};
@@ -21,9 +25,34 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Version of the descriptor / callback ABI. Bump whenever the layout of
-/// [`ExtensionDescriptor`] or the host/plugin contract changes.
-pub const ABI_VERSION: u32 = 0x0001_0002;
+/// Version of this SDK crate, independent from the Kite launcher version.
+///
+/// Only SDK-level changes bump this (for example adding helper APIs or fixing
+/// SDK bugs). Launcher releases that keep the same ABI can ship the same SDK
+/// version, so extensions authored against `kite-sdk 0.1` keep working
+/// without chasing every Kite release.
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Major version of the descriptor / callback ABI. Bump on breaking changes
+/// to [`ExtensionDescriptor`], callback signatures or the host/plugin
+/// contract; extensions must then be rebuilt against the new major.
+pub const ABI_MAJOR: u16 = 1;
+
+/// Minor version of the ABI. Backwards-compatible additions (new optional
+/// exported entry points or new host services) bump this while keeping the
+/// descriptor layout and existing callback signatures untouched, so older
+/// compiled extensions keep loading in newer launchers.
+pub const ABI_MINOR: u16 = 2;
+
+/// Encoded descriptor / callback ABI version: `(major << 16) | minor`.
+pub const ABI_VERSION: u32 = ((ABI_MAJOR as u32) << 16) | ABI_MINOR as u32;
+
+/// Whether an extension compiled against `extension_abi` can be hosted by a
+/// launcher using `host_abi`: the major number must match and the extension's
+/// minor must not be newer than the launcher's minor.
+pub const fn abi_is_compatible(extension_abi: u32, host_abi: u32) -> bool {
+    (extension_abi >> 16) == (host_abi >> 16) && (extension_abi & 0xFFFF) <= (host_abi & 0xFFFF)
+}
 
 /// A simple `(ptr, len)` UTF-8 string usable in `#[repr(C)]` descriptors.
 #[derive(Clone, Copy, Debug)]
@@ -766,4 +795,24 @@ macro_rules! export_extension {
             arena.scope(|| unsafe { $crate::dispatch_mouse(payload, window, cx) });
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_version_encoding_matches_constants() {
+        assert_eq!(ABI_VERSION, ((ABI_MAJOR as u32) << 16) | ABI_MINOR as u32);
+        assert_eq!(ABI_VERSION, 0x0001_0002);
+    }
+
+    #[test]
+    fn abi_compatibility_requires_same_major_and_minor_not_newer() {
+        assert!(abi_is_compatible(ABI_VERSION, ABI_VERSION));
+        assert!(abi_is_compatible(0x0001_0001, ABI_VERSION));
+        assert!(!abi_is_compatible(0x0002_0000, ABI_VERSION));
+        assert!(!abi_is_compatible(0x0001_0003, ABI_VERSION));
+        assert!(!abi_is_compatible(0x0000_0001, ABI_VERSION));
+    }
 }

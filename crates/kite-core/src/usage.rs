@@ -110,6 +110,17 @@ impl UsageStore {
         self.entries.get(id).map(|e| e.count).unwrap_or(0)
     }
 
+    pub fn last_used(&self, id: &str) -> u64 {
+        self.entries.get(id).map(|e| e.last_used).unwrap_or(0)
+    }
+
+    /// Seed an entry directly; only used by ordering tests that need a
+    /// deterministic `last_used` timestamp.
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&mut self, id: &str, count: u32, last_used: u64) {
+        self.entries.insert(id.to_string(), UsageEntry { count, last_used });
+    }
+
     pub fn has_history(&self) -> bool {
         self.entries.values().any(|e| e.count > 0)
     }

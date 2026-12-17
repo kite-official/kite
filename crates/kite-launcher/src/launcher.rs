@@ -20,7 +20,7 @@ use kite_core::usage::UsageStore;
 use kite_core::{rank, uwp};
 use kite_sdk::gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, Image, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
+    FontWeight, Image, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, StyleRefinement, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
     prelude::*, px, rgb, size, svg,
 };
 use kite_sdk::HostView;
@@ -39,6 +39,10 @@ pub const WIN_W: f32 = 780.;
 pub const WIN_H_COMPACT: f32 = 514.;
 pub const WIN_H_EXT: f32 = 684.;
 const MAX_RESULTS: usize = 80;
+/// Home grid cells rendered per infinite-scroll page.
+const HOME_PAGE_SIZE: usize = 48;
+const GRID_CELL_W: f32 = 112.;
+const GRID_GAP: f32 = 8.;
 /// Prompt copied from the extension store entries so users can paste it into
 /// any AI agent together with their feature request.
 const GUIDE_PROMPT: &str = "请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>\nhttps://kite-official.github.io/GUIDE.md";
@@ -87,12 +91,37 @@ struct ContextMenuState {
 
 #[derive(Clone, Copy)]
 enum ContextAction {
+    ToggleFavorite,
     Reveal,
     RunAsAdmin,
 }
 
-fn supports_context_menu(action: &Action) -> bool {
-    matches!(action, Action::LaunchShortcut(_) | Action::Spawn { .. })
+/// Payload carried while dragging a favorite cell on the home grid. `from` is
+/// the index into `AppSettings::favorites`.
+#[derive(Clone)]
+struct FavoriteDrag {
+    from: usize,
+    title: SharedString,
+    icon: SharedString,
+    accent: u32,
+    image: Option<Arc<Image>>,
+}
+
+/// Floating preview that follows the cursor while reordering favorites.
+struct FavoriteDragPreview {
+    title: SharedString,
+    icon: SharedString,
+    accent: u32,
+    image: Option<Arc<Image>>,
+}
+
+/// Inline calculator results are ephemeral and cannot be persisted.
+fn can_favorite_item(item: &SearchItem) -> bool {
+    item.category != Category::Calculator
+}
+
+fn supports_context_menu(item: &SearchItem) -> bool {
+    matches!(&item.action, Action::LaunchShortcut(_) | Action::Spawn { .. }) || can_favorite_item(item)
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +293,12 @@ pub struct Launcher {
     context_menu: Option<ContextMenuState>,
     usage: UsageStore,
     scroll_handle: ScrollHandle,
+    /// Number of home-grid entries currently materialized (infinite scroll).
+    home_limit: usize,
+    /// Total number of home-grid entries available.
+    home_total: usize,
+    /// Grid columns computed on the last home render (keyboard navigation).
+    grid_cols: usize,
 
     // --- Extensions & runtime ---
     extensions: Vec<LoadedExtension>,
@@ -480,6 +515,9 @@ impl Launcher {
             context_menu: None,
             usage: UsageStore::load(),
             scroll_handle: ScrollHandle::new(),
+            home_limit: HOME_PAGE_SIZE,
+            home_total: 0,
+            grid_cols: 6,
             extensions,
             retired_extensions: Vec::new(),
             market: MarketState::default(),
@@ -522,79 +560,66 @@ impl Launcher {
     // Index / search maintenance
     // -----------------------------------------------------------------------
 
-    fn suggested_items(&self) -> Vec<SearchItem> {
-        let mut out = Vec::new();
-        out.extend(self.all_items[..self.app_count].iter().take(5).cloned());
-        out.extend(
-            self.all_items
-                .iter()
-                .filter(|item| item.category == Category::Extension)
-                .cloned(),
-        );
-        out.extend(
-            self.all_items
-                .iter()
-                .filter(|item| item.category == Category::Tool)
-                .take(3)
-                .cloned(),
-        );
-        if out.len() < 9 {
-            let missing = 9 - out.len();
-            out.extend(
-                self.all_items
-                    .iter()
-                    .filter(|item| item.category == Category::Setting)
-                    .take(missing)
-                    .cloned(),
-            );
-        }
-        out
-    }
-
     fn recompute(&mut self) {
         let query = self.content.trim().to_string();
-        let mut candidates: Vec<SearchItem> = Vec::new();
 
         if query.is_empty() {
-            if self.usage.has_history() {
-                candidates = rank(&self.all_items, "", &self.usage)
-                    .into_iter()
-                    .map(|index| &self.all_items[index])
-                    .take(9)
-                    .cloned()
-                    .collect();
-            } else {
-                candidates = self.suggested_items();
-            }
-        } else {
-            // Inline calculator result first.
-            if let Some(value) = kite_core::calc::evaluate(&query) {
-                candidates.push(SearchItem::new(
-                    "calc:inline",
-                    format!("= {}", value),
-                    format!("{}  ·  回车复制结果", query),
-                    Category::Calculator,
-                    "=",
-                    theme::ACCENT_CYAN,
-                    Action::CopyText(value.clone()),
-                    &[],
-                    &[],
-                ));
-            }
-            candidates.extend(
-                rank(&self.all_items, &query, &self.usage)
-                    .into_iter()
-                    .map(|index| self.all_items[index].clone()),
-            );
+            self.home_limit = HOME_PAGE_SIZE;
+            self.reload_home();
+            self.scroll_handle.scroll_to_item(0);
+            return;
         }
 
-        let mut filtered: Vec<SearchItem> = candidates;
-        filtered.truncate(MAX_RESULTS);
-        self.results = filtered;
+        self.home_total = 0;
+        let mut candidates: Vec<SearchItem> = Vec::new();
+        // Inline calculator result first.
+        if let Some(value) = kite_core::calc::evaluate(&query) {
+            candidates.push(SearchItem::new(
+                "calc:inline",
+                format!("= {}", value),
+                format!("{}  ·  回车复制结果", query),
+                Category::Calculator,
+                "=",
+                theme::ACCENT_CYAN,
+                Action::CopyText(value.clone()),
+                &[],
+                &[],
+            ));
+        }
+        candidates.extend(
+            rank(&self.all_items, &query, &self.usage)
+                .into_iter()
+                .map(|index| self.all_items[index].clone()),
+        );
+        candidates.truncate(MAX_RESULTS);
+        self.results = candidates;
         if self.cursor >= self.results.len() {
             self.cursor = self.results.len().saturating_sub(1);
         }
         self.scroll_handle.scroll_to_item(0);
+    }
+
+    /// Rebuild the home grid from favorites and usage stats while keeping the
+    /// scroll position (used by favorite toggles and infinite-scroll paging).
+    fn reload_home(&mut self) {
+        let ordered = kite_core::home::home_items(&self.all_items, &self.settings.favorites, &self.usage);
+        self.home_total = ordered.len();
+        self.results = ordered.into_iter().take(self.home_limit).collect();
+        if self.cursor >= self.results.len() {
+            self.cursor = self.results.len().saturating_sub(1);
+        }
+    }
+
+    fn load_more_home(&mut self) {
+        if self.results.len() >= self.home_total {
+            return;
+        }
+        self.home_limit = self.home_limit.saturating_add(HOME_PAGE_SIZE);
+        self.reload_home();
+    }
+
+    fn is_home_mode(&self) -> bool {
+        self.active_extension.is_none() && !self.settings_open && self.content.trim().is_empty()
     }
 
     fn merge_uwp(&mut self, apps: Vec<uwp::StartApp>, cx: &mut Context<Self>) {
@@ -2187,6 +2212,16 @@ impl Launcher {
         if self.active_extension.is_some() || self.results.is_empty() {
             return;
         }
+        if self.is_home_mode() {
+            let step = self.grid_cols.max(1);
+            let previous = self.cursor.saturating_sub(step);
+            if previous != self.cursor {
+                self.cursor = previous;
+                self.scroll_handle.scroll_to_item(self.cursor);
+                cx.notify();
+            }
+            return;
+        }
         self.cursor = if self.cursor == 0 {
             self.results.len() - 1
         } else {
@@ -2209,6 +2244,16 @@ impl Launcher {
             return;
         }
         if self.active_extension.is_some() || self.results.is_empty() {
+            return;
+        }
+        if self.is_home_mode() {
+            let step = self.grid_cols.max(1);
+            let next = (self.cursor + step).min(self.results.len() - 1);
+            if next != self.cursor {
+                self.cursor = next;
+                self.scroll_handle.scroll_to_item(self.cursor);
+                cx.notify();
+            }
             return;
         }
         self.cursor = (self.cursor + 1) % self.results.len();
@@ -2312,6 +2357,14 @@ impl Launcher {
             self.forward_extension_input(input_element::INPUT_LEFT, "", cx);
             return;
         }
+        if self.is_home_mode() && !self.results.is_empty() {
+            if self.cursor > 0 {
+                self.cursor -= 1;
+                self.scroll_handle.scroll_to_item(self.cursor);
+                cx.notify();
+            }
+            return;
+        }
         if self.selected_range.is_empty() {
             let offset = self.previous_boundary(self.cursor_offset());
             self.move_to(offset, window, cx);
@@ -2327,6 +2380,14 @@ impl Launcher {
         }
         if self.active_extension.is_some() {
             self.forward_extension_input(input_element::INPUT_RIGHT, "", cx);
+            return;
+        }
+        if self.is_home_mode() && !self.results.is_empty() {
+            if self.cursor + 1 < self.results.len() {
+                self.cursor += 1;
+                self.scroll_handle.scroll_to_item(self.cursor);
+                cx.notify();
+            }
             return;
         }
         if self.selected_range.is_empty() {
@@ -2661,7 +2722,7 @@ impl Launcher {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme::text_dim())
-                                    .child(format!("v{version}")),
+                                    .child(format!("v{version} · SDK v{}", kite_sdk::SDK_VERSION)),
                             ),
                     )
                     .child(status)
@@ -3315,7 +3376,7 @@ impl Launcher {
                 && !self.market.loading_more
                 && self.market.error.is_none()
                 && max_y > px(0.)
-                && offset_y >= max_y - px(180.)
+                && max_y + offset_y <= px(180.)
             {
                 self.load_more_market(cx);
             }
@@ -4181,7 +4242,203 @@ impl Launcher {
             .into_any_element()
     }
 
-    fn render_body(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+    /// Empty-query home view: favorites first, then other previously used
+    /// items ordered by use count. Grid of icon + name cells with infinite
+    /// scrolling in pages of `HOME_PAGE_SIZE` cells.
+    fn render_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
+        // Infinite scroll: materialize the next page when close to the bottom.
+        if !self.results.is_empty() && self.results.len() < self.home_total {
+            // `offset().y` is negative while scrolled down; the remaining
+            // distance to the bottom is `max_offset().y + offset().y`.
+            let offset_y = self.scroll_handle.offset().y;
+            let max_y = self.scroll_handle.max_offset().y;
+            if max_y > px(0.) && max_y + offset_y <= px(140.) {
+                self.load_more_home();
+            }
+        }
+
+        if self.results.is_empty() {
+            return div()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .size(px(52.))
+                        .rounded(px(13.))
+                        .bg(theme::white(0x06))
+                        .border_1()
+                        .border_color(theme::white(0x0C))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(svg().path("icons/apps.svg").size(px(24.)).text_color(theme::text_dim())),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child("主界面还是空的"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_dim())
+                        .child("在搜索结果中右键收藏，或使用过的应用和工具，都会出现在这里"),
+                )
+                .into_any_element();
+        }
+
+        let width = window.viewport_size().width.as_f32();
+        let cols = (((width - 24. + GRID_GAP) / (GRID_CELL_W + GRID_GAP)).floor() as usize).max(1);
+        self.grid_cols = cols;
+
+        let app_icon_images: Vec<Option<Arc<Image>>> = {
+            let cache = &mut self.app_icons;
+            self.results.iter().map(|item| cache.get(item)).collect()
+        };
+        let launcher = cx.entity();
+        let mut cells: Vec<kite_sdk::gpui::AnyElement> = Vec::with_capacity(self.results.len());
+        for (index, item) in self.results.iter().enumerate() {
+            let selected = index == self.cursor;
+            let accent = item.accent;
+            let title = item.title.clone();
+            let icon = item.icon.clone();
+            let image = app_icon_images.get(index).and_then(|image| image.clone());
+            // Favorites come first on the grid, so the index in `favorites`
+            // is also the drop target position used for manual reordering.
+            let favorite_position = self.settings.favorites.iter().position(|id| id == &item.id);
+            let cell = div()
+                .id(SharedString::from(format!("home-{index}-{}", item.id)))
+                .w(px(GRID_CELL_W))
+                .pt(px(10.))
+                .pb(px(9.))
+                .px(px(4.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(7.))
+                .rounded(px(10.))
+                .border_1()
+                .cursor_pointer()
+                .when(selected, |el| {
+                    el.bg(theme::selected_row_gradient()).border_color(theme::tint(theme::ACCENT, 0x50))
+                })
+                .when(!selected, |el| el.border_color(theme::transparent_border()))
+                .hover(|style| {
+                    if selected {
+                        style
+                    } else {
+                        style.bg(theme::white(0x07))
+                    }
+                })
+                .on_hover(cx.listener(move |this: &mut Launcher, hovered: &bool, _window, cx| {
+                    if *hovered && this.active_extension.is_none() && !this.settings_open && this.cursor != index {
+                        this.cursor = index;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this: &mut Launcher, _: &ClickEvent, window, cx| {
+                    if this.active_extension.is_none() && !this.settings_open && this.content.trim().is_empty() {
+                        this.context_menu = None;
+                        this.activate_index(index, window, cx);
+                    }
+                }))
+                .when_some(favorite_position, |el, fav_pos| {
+                    let drag = FavoriteDrag {
+                        from: fav_pos,
+                        title: title.clone().into(),
+                        icon: icon.clone().into(),
+                        accent,
+                        image: image.clone(),
+                    };
+                    let launcher_drop = launcher.clone();
+                    el.on_drag(drag, move |drag: &FavoriteDrag, _offset, _window, cx| {
+                        cx.new(|_| FavoriteDragPreview {
+                            title: drag.title.clone(),
+                            icon: drag.icon.clone(),
+                            accent: drag.accent,
+                            image: drag.image.clone(),
+                        })
+                    })
+                    .drag_over::<FavoriteDrag>(move |style: StyleRefinement, drag: &FavoriteDrag, _, _| {
+                        if drag.from == fav_pos {
+                            style
+                        } else {
+                            style
+                                .bg(theme::tint(theme::ACCENT, 0x22))
+                                .border_color(theme::tint(theme::ACCENT, 0x90))
+                        }
+                    })
+                    .on_drop::<FavoriteDrag>(move |drag: &FavoriteDrag, _window, cx| {
+                        let from = drag.from;
+                        launcher_drop.update(cx, |this, cx| this.move_favorite(from, fav_pos, cx));
+                    })
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this: &mut Launcher, event: &MouseDownEvent, _window, cx| {
+                        if this.active_extension.is_some() || this.settings_open {
+                            return;
+                        }
+                        let can_open_menu = this.results.get(index).is_some_and(supports_context_menu);
+                        if !can_open_menu {
+                            this.context_menu = None;
+                            cx.notify();
+                            return;
+                        }
+                        this.cursor = index;
+                        this.context_menu = Some(ContextMenuState {
+                            index,
+                            position: event.position,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .child(match image {
+                    Some(image) => img(image).size(px(44.)).flex_none().rounded(px(9.)).into_any_element(),
+                    None => icon_tile(&icon, accent, 44., 9., 18.),
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text())
+                        .text_center()
+                        .child(title),
+                );
+            cells.push(cell.into_any_element());
+        }
+
+        let scroll_handle = self.scroll_handle.clone();
+        div()
+            .id("home-scroll")
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .content_start()
+            .justify_center()
+            .gap(px(GRID_GAP))
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll_handle)
+            .px(px(12.))
+            .pb(px(10.))
+            .children(cells)
+            .into_any_element()
+    }
+
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
         if let Some(active) = &self.active_extension {
             let view = active.view.clone();
             return div()
@@ -4206,6 +4463,10 @@ impl Launcher {
                         .child(view),
                 )
                 .into_any_element();
+        }
+
+        if self.content.trim().is_empty() {
+            return self.render_home(window, cx);
         }
 
         if self.results.is_empty() {
@@ -4334,10 +4595,7 @@ impl Launcher {
                         if this.active_extension.is_some() || this.settings_open {
                             return;
                         }
-                        let can_open_menu = this
-                            .results
-                            .get(index)
-                            .is_some_and(|item| supports_context_menu(&item.action));
+                        let can_open_menu = this.results.get(index).is_some_and(supports_context_menu);
                         if !can_open_menu {
                             this.context_menu = None;
                             cx.notify();
@@ -4427,7 +4685,12 @@ impl Launcher {
             cx.notify();
             return;
         };
+        if matches!(kind, ContextAction::ToggleFavorite) {
+            self.toggle_favorite(&item, cx);
+            return;
+        }
         let result = match kind {
+            ContextAction::ToggleFavorite => unreachable!(),
             ContextAction::Reveal => kite_core::launch::reveal_in_explorer(&item.action),
             ContextAction::RunAsAdmin => kite_core::launch::run_as_admin(&item.action),
         };
@@ -4445,20 +4708,65 @@ impl Launcher {
         }
     }
 
+    /// Add or remove `item` from the persisted favorites list. On the home
+    /// grid the list is reordered immediately; search results stay untouched
+    /// so the scroll position and cursor do not jump.
+    fn toggle_favorite(&mut self, item: &SearchItem, cx: &mut Context<Self>) {
+        if !can_favorite_item(item) {
+            return;
+        }
+        if let Some(position) = self.settings.favorites.iter().position(|id| id == &item.id) {
+            self.settings.favorites.remove(position);
+            self.settings.save();
+            self.notice = Some(format!("已移除收藏：{}", item.title));
+        } else {
+            self.settings.favorites.push(item.id.clone());
+            self.settings.save();
+            self.notice = Some(format!("已收藏：{}", item.title));
+        }
+        if self.content.trim().is_empty() {
+            self.reload_home();
+        }
+        cx.notify();
+    }
+
+    /// Reorder favorites after a drag on the home grid. Both indices address
+    /// `settings.favorites`; the moved item keeps the cursor.
+    fn move_favorite(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let len = self.settings.favorites.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let id = self.settings.favorites.remove(from);
+        self.settings.favorites.insert(to, id);
+        self.settings.save();
+        if self.content.trim().is_empty() {
+            self.reload_home();
+            let moved = self.settings.favorites[to].clone();
+            if let Some(index) = self.results.iter().position(|item| item.id == moved) {
+                self.cursor = index;
+            }
+            self.notice = Some("已调整收藏顺序".to_string());
+        }
+        cx.notify();
+    }
+
     fn render_context_menu(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<kite_sdk::gpui::AnyElement> {
         let menu = self.context_menu?;
-        let item = self.results.get(menu.index)?;
-        if !supports_context_menu(&item.action) {
+        let item = self.results.get(menu.index)?.clone();
+        if !supports_context_menu(&item) {
             return None;
         }
         let action = item.action.clone();
+        let can_favorite = can_favorite_item(&item);
+        let is_favorite = self.settings.favorites.iter().any(|id| id == &item.id);
         let can_reveal = matches!(action, Action::LaunchShortcut(_) | Action::Spawn { .. });
         let can_admin = can_reveal;
-        let rows = (can_reveal as usize) + (can_admin as usize);
+        let rows = (can_favorite as usize) + (can_reveal as usize) + (can_admin as usize);
         if rows == 0 {
             return None;
         }
@@ -4494,6 +4802,38 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(2.));
+
+        if can_favorite {
+            let (favorite_id, favorite_label) = if is_favorite {
+                ("ctx-unfavorite", "取消收藏")
+            } else {
+                ("ctx-favorite", "收藏")
+            };
+            let icon_color = if is_favorite { theme::accent() } else { theme::text_muted() };
+            menu_el = menu_el.child(
+                div()
+                    .id(favorite_id)
+                    .occlude()
+                    .h(px(32.))
+                    .w_full()
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::white(0x10)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Launcher, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.run_context_action(ContextAction::ToggleFavorite, window, cx);
+                        }),
+                    )
+                    .child(svg().path("icons/star.svg").size(px(14.)).text_color(icon_color))
+                    .child(div().text_size(px(12.5)).text_color(theme::text()).child(favorite_label)),
+            );
+        }
 
         if can_reveal {
             menu_el = menu_el.child(
@@ -4650,7 +4990,7 @@ impl Launcher {
         }
 
         let search = self.render_search(cx);
-        let body = self.render_body(cx);
+        let body = self.render_body(window, cx);
         card.child(search).child(body).into_any_element()
     }
 }
@@ -4936,6 +5276,39 @@ impl EntityInputHandler for Launcher {
         }
         let utf8_index = last_layout.closest_index_for_x(line_point.x);
         Some(self.offset_to_utf16(utf8_index))
+    }
+}
+
+impl Render for FavoriteDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(GRID_CELL_W))
+            .pt(px(10.))
+            .pb(px(9.))
+            .px(px(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(7.))
+            .rounded(px(10.))
+            .bg(theme::panel_background())
+            .border_1()
+            .border_color(theme::tint(theme::ACCENT, 0x70))
+            .opacity(0.9)
+            .child(match self.image.clone() {
+                Some(image) => img(image).size(px(44.)).flex_none().rounded(px(9.)).into_any_element(),
+                None => icon_tile(&self.icon, self.accent, 44., 9., 18.),
+            })
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .text_center()
+                    .child(self.title.clone()),
+            )
     }
 }
 

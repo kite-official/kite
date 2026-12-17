@@ -6,7 +6,7 @@
 
 use kite_core::{Action, Category, SearchItem};
 use kite_sdk::gpui::{App, Entity, Window};
-use kite_sdk::{ABI_VERSION, ExtensionDescriptor, HostView};
+use kite_sdk::{ABI_VERSION, ExtensionDescriptor, HostView, abi_is_compatible};
 use libloading::Library;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -55,12 +55,14 @@ impl LoadedExtension {
         // entire lifetime of the descriptor.
         let descriptor: &'static ExtensionDescriptor = unsafe { &*descriptor_ptr };
 
-        if descriptor.abi_version != ABI_VERSION {
+        if !abi_is_compatible(descriptor.abi_version, ABI_VERSION) {
             return Err(format!(
-                "{} 使用不兼容的扩展 ABI（扩展 0x{:08X}，启动器 0x{:08X}），请重新编译扩展",
+                "{} 使用不兼容的扩展 ABI（扩展 {}.{}，启动器 {}.{}），请重新编译扩展",
                 path.display(),
-                descriptor.abi_version,
-                ABI_VERSION
+                descriptor.abi_version >> 16,
+                descriptor.abi_version & 0xFFFF,
+                ABI_VERSION >> 16,
+                ABI_VERSION & 0xFFFF
             ));
         }
         if descriptor.id().is_empty() {
