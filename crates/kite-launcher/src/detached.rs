@@ -12,8 +12,7 @@ use crate::plugins::ExtensionMouseFn;
 use crate::theme;
 use kite_sdk::gpui::{
     AnyWindowHandle, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, MouseButton, MouseDownEvent, Render, SharedString, Window, div, prelude::*, px,
-    rgb, svg,
+    IntoElement, Render, SharedString, Window, WindowControlArea, div, prelude::*, px, rgb, svg,
 };
 use kite_sdk::HostView;
 use std::cell::RefCell;
@@ -97,6 +96,7 @@ impl DetachedExtension {
 
         let pin_button = div()
             .id("detached-pin")
+            .occlude()
             .size(px(28.))
             .rounded(px(6.))
             .flex()
@@ -124,6 +124,7 @@ impl DetachedExtension {
             );
 
         div()
+            .relative()
             .h(px(44.))
             .w_full()
             .flex_none()
@@ -131,6 +132,19 @@ impl DetachedExtension {
             .flex()
             .items_center()
             .gap(px(9.))
+            .child(
+                // The whole top bar is a native caption drag region; the
+                // buttons below call `.occlude()` so only the icon, title,
+                // keyword chip and empty space move the window.
+                div()
+                    .id("detached-drag")
+                    .window_control_area(WindowControlArea::Drag)
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.)),
+            )
             .child(icon_tile(&icon, accent, 24., 6., 12.))
             .child(
                 div()
@@ -154,23 +168,12 @@ impl DetachedExtension {
                         .child("已顶置"),
                 )
             })
-            .child(
-                div()
-                    .id("detached-drag")
-                    .flex_1()
-                    .h_full()
-                    .min_w(px(24.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this: &mut DetachedExtension, _: &MouseDownEvent, window, _cx| {
-                            hitkit::start_drag(window);
-                        }),
-                    ),
-            )
+            .child(div().flex_1().min_w(px(24.)))
             .child(pin_button)
             .child(
                 div()
                     .id("detached-min")
+                    .occlude()
                     .size(px(28.))
                     .rounded(px(6.))
                     .flex()
@@ -187,6 +190,7 @@ impl DetachedExtension {
             .child(
                 div()
                     .id("detached-close")
+                    .occlude()
                     .size(px(28.))
                     .rounded(px(6.))
                     .flex()

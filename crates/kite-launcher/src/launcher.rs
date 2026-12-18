@@ -19,8 +19,8 @@ use kite_core::settings_data;
 use kite_core::usage::UsageStore;
 use kite_core::{rank, uwp};
 use kite_sdk::gpui::{
-    AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, Image, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Render, ScrollHandle, SharedString, ShapedLine, StyleRefinement, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, ClipboardItem, div, img, point,
+    Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EntityInputHandler, ExternalPaths, FileDropEvent, FocusHandle, Focusable,
+    FontWeight, Image, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point, Render, ScrollHandle, SharedString, ShapedLine, StyleRefinement, Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions, ClipboardItem, div, img, point,
     prelude::*, px, rgb, size, svg,
 };
 use kite_sdk::HostView;
@@ -45,7 +45,7 @@ const GRID_CELL_W: f32 = 112.;
 const GRID_GAP: f32 = 8.;
 /// Prompt copied from the extension store entries so users can paste it into
 /// any AI agent together with their feature request.
-const GUIDE_PROMPT: &str = "请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>\nhttps://kite-official.github.io/GUIDE.md";
+const GUIDE_PROMPT: &str = "根据 https://kite-official.github.io/GUIDE.md 指引，开发一款 kite 插件，需求如下。\n<你的需求写这里>";
 
 // ---------------------------------------------------------------------------
 // Settings toggles
@@ -326,6 +326,12 @@ pub struct Launcher {
     bootstrapped: bool,
     start_hidden: bool,
     notice: Option<String>,
+    /// Status text (e.g. "正在启动 终端") shown in an animated indicator while
+    /// an asynchronous launch (external app / context-menu action) is in
+    /// flight. The launcher stays visible until the job finishes, and the
+    /// text doubles as the guard against duplicate launches from repeated
+    /// key presses.
+    launching: Option<String>,
     /// Highlight the footer's restart button because a change only takes
     /// effect after restarting the launcher.
     restart_hint: bool,
@@ -334,6 +340,8 @@ pub struct Launcher {
     app_icons: AppIcons,
     settings: AppSettings,
     settings_open: bool,
+    /// Whether the standalone settings window is pinned above other windows.
+    settings_pinned: bool,
     settings_tab: SettingsTab,
     settings_scroll: ScrollHandle,
     /// Whether keystrokes are routed to the marketplace search box.
@@ -348,6 +356,8 @@ pub struct Launcher {
     _tray_task: Task<()>,
     _uwp_task: Option<Task<()>>,
     _update_task: Option<Task<()>>,
+    /// Automated-test hook task (`KITE_TEST_DROP` in `KITE_TEST_MODE`).
+    _test_drop_task: Option<Task<()>>,
 }
 
 impl Launcher {
@@ -492,12 +502,12 @@ impl Launcher {
             }))
         };
 
+        let slot_for_test_drop = window_slot.clone();
         let mut launcher = Self {
             active_extension: None,
             focus_handle,
             content: "".into(),
-            placeholder: "搜索应用、设置，或输入关键字…".into(),
-            selected_range: 0..0,
+            placeholder: "搜索应用、设置，或输入关键字…".into(),            selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
             is_selecting: false,
@@ -535,10 +545,12 @@ impl Launcher {
             bootstrapped: false,
             start_hidden,
             notice: None,
+            launching: None,
             restart_hint: false,
             app_icons: AppIcons::new(),
             settings,
             settings_open: false,
+            settings_pinned: false,
             settings_tab: SettingsTab::General,
             settings_scroll: ScrollHandle::new(),
             market_search_focused: false,
@@ -551,8 +563,99 @@ impl Launcher {
             _tray_task: tray_task,
             _uwp_task: uwp_task,
             _update_task: update_task,
+            _test_drop_task: None,
         };
         launcher.recompute();
+
+        // Automated test hook: `KITE_TEST_DROP` holds one or more file paths
+        // (separated by `;`). Under `KITE_TEST_MODE` the launcher injects a
+        // synthetic platform file-drop sequence through the regular GPUI
+        // dispatch path, so local extension drops can be exercised on an
+        // isolated desktop where OLE drag & drop cannot be driven by a mouse.
+        // `KITE_TEST_OPEN_SETTINGS` opens the standalone settings window first
+        // so a drop onto the settings page can be exercised as well.
+        if std::env::var_os("KITE_TEST_MODE").is_some() {
+            if let Some(value) = std::env::var_os("KITE_TEST_DROP") {
+                let paths: Vec<std::path::PathBuf> = std::env::split_paths(&value).collect();
+                let open_settings_first = std::env::var_os("KITE_TEST_OPEN_SETTINGS").is_some();
+                if !paths.is_empty() {
+                    let slot = slot_for_test_drop.clone();
+                    let task = cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(900))
+                            .await;
+                        let position = point(px(320.), px(200.));
+                        let mut entered = false;
+                        for _ in 0..30 {
+                            let handle = slot.borrow().clone();
+                            if let Some(handle) = handle {
+                                let paths = paths.clone();
+                                if cx.update(|cx| {
+                                    cx.update_window(handle, |root, window, cx| {
+                                        if open_settings_first {
+                                            if let Ok(view) = root.downcast::<Launcher>() {
+                                                view.update(cx, |launcher, cx| {
+                                                    launcher.open_settings(window, cx);
+                                                });
+                                            }
+                                        }
+                                        let paths = ExternalPaths(paths.into_iter().collect());
+                                        window.dispatch_event(
+                                            PlatformInput::FileDrop(FileDropEvent::Entered {
+                                                position,
+                                                paths,
+                                            }),
+                                            cx,
+                                        );
+                                        window.dispatch_event(
+                                            PlatformInput::FileDrop(FileDropEvent::Pending {
+                                                position,
+                                            }),
+                                            cx,
+                                        );
+                                    })
+                                    .is_ok()
+                                }) {
+                                    entered = true;
+                                    break;
+                                }
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        if !entered {
+                            return;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(2000))
+                            .await;
+                        for _ in 0..30 {
+                            let handle = slot.borrow().clone();
+                            if let Some(handle) = handle {
+                                if cx.update(|cx| {
+                                    cx.update_window(handle, |_root, window, cx| {
+                                        window.dispatch_event(
+                                            PlatformInput::FileDrop(FileDropEvent::Submit {
+                                                position,
+                                            }),
+                                            cx,
+                                        );
+                                    })
+                                    .is_ok()
+                                }) {
+                                    break;
+                                }
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                    });
+                    launcher._test_drop_task = Some(task);
+                }
+            }
+        }
         launcher
     }
 
@@ -863,15 +966,119 @@ impl Launcher {
         if deferred_count > 0 {
             self.restart_hint = true;
         }
-        let name = outcome.repo.rsplit('/').next().unwrap_or(&outcome.repo);
-        self.notice = Some(if outcome.installed_files.is_empty() && deferred_count > 0 {
-            format!("已下载 {name} {}，重启 Kite 后替换旧版本", outcome.tag)
-        } else if deferred_count > 0 {
-            format!("已安装 {name} {}，部分文件需重启 Kite 后生效", outcome.tag)
+        let is_local = outcome.repo.is_empty();
+        let (display_name, version_label) = if is_local {
+            // Local installs have no repository; use the loaded extension's
+            // own name/version for the toast.
+            let loaded = self.extensions.iter().find_map(|extension| {
+                let file_name = extension
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                touched_files
+                    .iter()
+                    .any(|file| file.eq_ignore_ascii_case(file_name))
+                    .then(|| {
+                        let name = extension.descriptor.name().to_string();
+                        let version = extension.descriptor.version().to_string();
+                        if version.is_empty() {
+                            name
+                        } else {
+                            format!("{name} {version}")
+                        }
+                    })
+            });
+            let fallback = touched_files
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "扩展".to_string());
+            (loaded.unwrap_or(fallback), String::new())
         } else {
-            format!("已安装 {name} {}", outcome.tag)
+            (
+                outcome
+                    .repo
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&outcome.repo)
+                    .to_string(),
+                outcome.tag.clone(),
+            )
+        };
+        let label = if version_label.is_empty() {
+            display_name
+        } else {
+            format!("{display_name} {version_label}")
+        };
+        self.notice = Some(if outcome.installed_files.is_empty() && deferred_count > 0 {
+            format!("已安装 {label}，重启 Kite 后替换旧版本")
+        } else if deferred_count > 0 {
+            format!("已安装 {label}，部分文件需重启 Kite 后生效")
+        } else {
+            format!("已安装 {label}")
         });
         cx.notify();
+    }
+
+    /// Install extension archives / DLLs dropped onto the window from Explorer.
+    fn install_local_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let total = paths.len();
+        self.notice = Some("正在安装扩展…".to_string());
+        cx.notify();
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            let results = paths
+                .into_iter()
+                .map(|path| {
+                    let result = market::install_local_file(&path);
+                    (path, result)
+                })
+                .collect::<Vec<_>>();
+            let _ = tx.send_blocking(results);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(results) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |launcher, cx| {
+                let mut installed = 0usize;
+                let mut errors: Vec<String> = Vec::new();
+                for (path, result) in results {
+                    match result {
+                        Ok(outcome) => {
+                            launcher.finish_install(outcome, cx);
+                            installed += 1;
+                        }
+                        Err(error) => {
+                            let message = if total > 1 {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| path.to_string_lossy().to_string());
+                                format!("{name}：{error}")
+                            } else {
+                                error
+                            };
+                            errors.push(message);
+                        }
+                    }
+                }
+                if !errors.is_empty() {
+                    let joined = errors.join("；");
+                    if installed == 0 {
+                        launcher.notice = Some(format!("安装失败：{joined}"));
+                    } else if let Some(notice) = launcher.notice.clone() {
+                        launcher.notice = Some(format!("{notice}（{joined}）"));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn install_repo(&mut self, repo_full_name: String, cx: &mut Context<Self>) {
@@ -1247,6 +1454,10 @@ impl Launcher {
             .iter()
             .find(|source| source.file.eq_ignore_ascii_case(file_name))
         {
+            // Locally installed extensions have no GitHub repository.
+            if source.repo.is_empty() {
+                return None;
+            }
             return Some(source.repo.clone());
         }
         self.market
@@ -1699,8 +1910,10 @@ impl Launcher {
         self.last_bounds = None;
         self.suppressed_trigger = None;
         self.notice = None;
+        self.launching = None;
         self.context_menu = None;
         self.settings_open = false;
+        self.settings_pinned = false;
         self.settings_tab = SettingsTab::General;
         self.market_search_focused = false;
         self.installed_search_focused = false;
@@ -1711,6 +1924,11 @@ impl Launcher {
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hidden {
             return;
+        }
+        if self.settings_open {
+            // The standalone settings window is closing: restore the launcher
+            // panel's tool-window style while the window still exists.
+            hitkit::set_standalone_window(window, false);
         }
         self.context_menu = None;
         self.hidden = true;
@@ -1739,6 +1957,11 @@ impl Launcher {
     fn on_hotkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hidden {
             self.show(window, cx);
+        } else if self.settings_open {
+            // The standalone settings window is open: the hotkey summons the
+            // launcher panel again instead of dismissing the settings.
+            self.close_settings(window, cx);
+            window.activate_window();
         } else {
             self.hide(window, cx);
         }
@@ -1749,7 +1972,7 @@ impl Launcher {
             TrayCommand::Show => self.show(window, cx),
             TrayCommand::Settings => {
                 self.show(window, cx);
-                self.open_settings(cx);
+                self.open_settings(window, cx);
             }
             TrayCommand::Quit => cx.quit(),
         }
@@ -1759,7 +1982,7 @@ impl Launcher {
     // Settings page
     // -----------------------------------------------------------------------
 
-    fn open_settings(&mut self, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
         if self.settings_open {
             return;
@@ -1772,23 +1995,33 @@ impl Launcher {
         self.is_selecting = false;
         self.notice = None;
         self.settings_open = true;
+        self.settings_pinned = false;
         self.settings_tab = SettingsTab::General;
         self.market_search_focused = false;
         self.installed_search_focused = false;
+        // Settings behaves like the detached extension window (Ctrl + D): a
+        // regular standalone window that stays open when another application
+        // is focused, so files can be dragged in from Explorer.
+        hitkit::set_standalone_window(window, true);
+        hitkit::center_on_cursor_monitor(window, WIN_H_EXT);
         self.size_dirty = true;
         if !self.market.loaded && !self.market.loading {
             self.refresh_market(cx);
         }
         self.ensure_market_versions(cx);
+        window.activate_window();
         cx.notify();
     }
 
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settings_open {
             return;
         }
         self.cancel_hotkey_record();
+        hitkit::set_standalone_window(window, false);
+        hitkit::center_on_cursor_monitor(window, WIN_H_COMPACT);
         self.settings_open = false;
+        self.settings_pinned = false;
         self.market_search_focused = false;
         self.installed_search_focused = false;
         self.notice = None;
@@ -1796,6 +2029,12 @@ impl Launcher {
         self.refocus_requested = true;
         self.cursor = 0;
         self.recompute();
+        cx.notify();
+    }
+
+    fn toggle_settings_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_pinned = !self.settings_pinned;
+        hitkit::set_topmost(window, self.settings_pinned);
         cx.notify();
     }
 
@@ -2167,23 +2406,77 @@ impl Launcher {
                 self.open_extension(ext_index, command_index, trigger, &args, cx);
             }
             Action::OpenSettings => {
-                self.open_settings(cx);
+                self.open_settings(window, cx);
             }
             Action::Hide => self.hide(window, cx),
-            Action::Quit => {
-                cx.quit();
+            action => {
+                let launch_action = action.clone();
+                let usage_id = item.id.clone();
+                let status = format!("正在启动 {}", item.title);
+                self.launch_in_background(window, cx, Some(usage_id), status, move || {
+                    kite_core::launch::execute(&launch_action)
+                        .map_err(|error| format!("启动失败：{error}"))
+                });
             }
-            action => match kite_core::launch::execute(&action) {
-                Ok(()) => {
-                    self.usage.record(&item.id);
-                    self.hide(window, cx);
-                }
-                Err(error) => {
-                    self.notice = Some(format!("启动失败：{error}"));
-                    cx.notify();
-                }
-            },
         }
+    }
+
+    /// Run a process-launching job on a background thread so slow shell calls
+    /// (PowerShell startup, UAC prompts, unresponsive apps, …) never block
+    /// the UI thread. The launcher stays visible and shows an animated
+    /// indicator (`self.launching`) while the job runs; once it succeeds the
+    /// window hides, and if it fails the error notice is shown in place.
+    fn launch_in_background(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        usage_id: Option<String>,
+        status: String,
+        job: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) {
+        if self.launching.is_some() {
+            return;
+        }
+        self.launching = Some(status);
+        self.notice = None;
+        cx.notify();
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            let result = job();
+            let _ = tx.send_blocking(result);
+        });
+        cx.spawn_in(window, async move |_this, cx| {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = cx.update_root(|root, window, cx| {
+                if let Ok(view) = root.downcast::<Launcher>() {
+                    view.update(cx, |launcher, cx| {
+                        launcher.launching = None;
+                        match result {
+                            Ok(()) => {
+                                if let Some(id) = usage_id {
+                                    launcher.usage.record(&id);
+                                }
+                                if !launcher.hidden {
+                                    launcher.hide(window, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }
+                            Err(error) => {
+                                if launcher.hidden {
+                                    launcher.show(window, cx);
+                                }
+                                launcher.notice = Some(error);
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     // -----------------------------------------------------------------------
@@ -2282,7 +2575,7 @@ impl Launcher {
             return;
         }
         if self.settings_open {
-            self.close_settings(cx);
+            self.close_settings(window, cx);
             return;
         }
         if self.close_extension_by_user(cx) {
@@ -3298,7 +3591,7 @@ impl Launcher {
                 div()
                     .text_size(px(11.5))
                     .text_color(theme::text_dim())
-                    .child("未发现扩展。到「扩展商店」安装，或将扩展 DLL 放入 %APPDATA%\\Kite\\extensions。")
+                    .child("未发现扩展。到「扩展商店」安装，或将扩展的 .zip / .dll 文件拖入窗口安装。")
                     .into_any_element(),
             );
         } else if matched == 0 && !needle.is_empty() {
@@ -3347,10 +3640,22 @@ impl Launcher {
                     .pt(px(2.))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text_dim())
-                            .child("扩展管理"),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_dim())
+                                    .child("扩展管理"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::text_dim())
+                                    .child("将扩展的 .zip 安装包或 .dll 文件拖入窗口即可安装"),
+                            ),
                     )
                     .child(
                         div()
@@ -4004,6 +4309,7 @@ impl Launcher {
         let settings_open = self.settings_open;
         div()
             .id("win-settings")
+            .occlude()
             .size(px(24.))
             .flex_none()
             .rounded(px(6.))
@@ -4018,11 +4324,11 @@ impl Launcher {
             })
             .when(!settings_open, |el| el.hover(|style| style.bg(theme::white(0x12))))
             .active(|style| style.opacity(0.7))
-            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, _window, cx| {
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
                 if this.settings_open {
-                    this.close_settings(cx);
+                    this.close_settings(window, cx);
                 } else {
-                    this.open_settings(cx);
+                    this.open_settings(window, cx);
                 }
             }))
             .child(
@@ -4035,7 +4341,6 @@ impl Launcher {
     }
 
     fn render_settings_header(&mut self, cx: &mut Context<Self>) -> kite_sdk::gpui::AnyElement {
-        let button = self.settings_button(cx);
         let active_tab = self.settings_tab;
         let extension_count = self.extensions.len();
         let mut tabs: Vec<kite_sdk::gpui::AnyElement> = Vec::new();
@@ -4052,6 +4357,7 @@ impl Launcher {
             tabs.push(
                 div()
                     .id(tab_id)
+                    .occlude()
                     .h(px(28.))
                     .px(px(12.))
                     .rounded(px(7.))
@@ -4076,6 +4382,70 @@ impl Launcher {
                     .into_any_element(),
             );
         }
+
+        // The settings page lives in its own standalone window (like the
+        // detached extension window), so its header carries the window
+        // controls: pin, minimize and close.
+        let pinned = self.settings_pinned;
+        let pin_button = div()
+            .id("settings-pin")
+            .occlude()
+            .size(px(28.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .border_1()
+            .when(pinned, |el| {
+                el.bg(theme::tint(theme::ACCENT, 0x2E))
+                    .border_color(theme::tint(theme::ACCENT, 0x60))
+            })
+            .when(!pinned, |el| {
+                el.border_color(theme::transparent_border())
+                    .hover(|style| style.bg(theme::white(0x12)))
+            })
+            .active(|style| style.opacity(0.7))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
+                this.toggle_settings_pin(window, cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/pin.svg")
+                    .size(px(14.))
+                    .text_color(if pinned { theme::accent() } else { theme::text_muted() }),
+            );
+        let min_button = div()
+            .id("settings-min")
+            .occlude()
+            .size(px(28.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::white(0x12)))
+            .active(|style| style.opacity(0.7))
+            .on_click(cx.listener(|_this: &mut Launcher, _: &ClickEvent, window, _cx| {
+                window.minimize_window();
+            }))
+            .child(svg().path("icons/minimize.svg").size(px(13.)).text_color(theme::text_muted()));
+        let close_button = div()
+            .id("settings-close")
+            .occlude()
+            .size(px(28.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::tint(theme::DANGER, 0x30)))
+            .active(|style| style.opacity(0.7))
+            .on_click(cx.listener(|this: &mut Launcher, _: &ClickEvent, window, cx| {
+                this.hide(window, cx);
+            }))
+            .child(svg().path("icons/close.svg").size(px(12.)).text_color(theme::text_muted()));
+
         div()
             .h(px(66.))
             .w_full()
@@ -4095,7 +4465,23 @@ impl Launcher {
             )
             .child(div().flex().items_center().gap(px(6.)).children(tabs))
             .child(div().flex_1())
-            .child(button)
+            .when(pinned, |el| {
+                el.child(
+                    div()
+                        .h(px(20.))
+                        .px(px(7.))
+                        .rounded(px(6.))
+                        .bg(theme::tint(theme::ACCENT, 0x22))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.))
+                        .text_color(theme::accent())
+                        .child("已顶置"),
+                )
+            })
+            .child(pin_button)
+            .child(min_button)
+            .child(close_button)
             .into_any_element()
     }
 
@@ -4107,6 +4493,8 @@ impl Launcher {
             let keyword = active.keyword.clone();
             let settings_button = self.settings_button(cx);
             let tab = div()
+                .id("extension-tab")
+                .occlude()
                 .h(px(38.))
                 .min_w(px(0.))
                 .flex()
@@ -4205,6 +4593,8 @@ impl Launcher {
             .flex_none()
             .child(
                 div()
+                    .id("search-box")
+                    .occlude()
                     .h(px(46.))
                     .w_full()
                     .rounded(px(8.))
@@ -4689,21 +5079,21 @@ impl Launcher {
             self.toggle_favorite(&item, cx);
             return;
         }
-        let result = match kind {
+        let action = item.action.clone();
+        match kind {
             ContextAction::ToggleFavorite => unreachable!(),
-            ContextAction::Reveal => kite_core::launch::reveal_in_explorer(&item.action),
-            ContextAction::RunAsAdmin => kite_core::launch::run_as_admin(&item.action),
-        };
-        match result {
-            Ok(()) => {
-                if matches!(kind, ContextAction::RunAsAdmin) {
-                    self.usage.record(&item.id);
-                }
-                self.hide(window, cx);
+            ContextAction::Reveal => {
+                let status = format!("正在打开 {} 的位置", item.title);
+                self.launch_in_background(window, cx, None, status, move || {
+                    kite_core::launch::reveal_in_explorer(&action)
+                });
             }
-            Err(error) => {
-                self.notice = Some(error);
-                cx.notify();
+            ContextAction::RunAsAdmin => {
+                let usage_id = item.id.clone();
+                let status = format!("正在以管理员身份启动 {}", item.title);
+                self.launch_in_background(window, cx, Some(usage_id), status, move || {
+                    kite_core::launch::run_as_admin(&action)
+                });
             }
         }
     }
@@ -4888,9 +5278,60 @@ impl Launcher {
         Some(menu_el.into_any_element())
     }
 
+    /// Bottom-right toast shown while an asynchronous launch is in flight:
+    /// three pulsing dots followed by the status text, so the user can tell
+    /// the launcher is busy starting the app before it hides itself.
+    fn render_launching_toast(&self, status: &str) -> kite_sdk::gpui::AnyElement {
+        let accent = theme::accent();
+        let dots = div().flex().items_center().gap(px(3.)).with_animation(
+            "kite-launching-dots",
+            Animation::new(Duration::from_millis(900)).repeat(),
+            move |element, delta| {
+                let mut row = element;
+                for index in 0..3 {
+                    let phase = (delta + index as f32 / 6.0) % 1.0;
+                    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                    row = row.child(
+                        div()
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(accent)
+                            .opacity(0.25 + 0.75 * wave),
+                    );
+                }
+                row
+            },
+        );
+        div()
+            .id("kite-launching")
+            .absolute()
+            .bottom(px(10.))
+            .right(px(12.))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .bg(rgb(0x151B2B))
+            .border_1()
+            .border_color(theme::white(0x1C))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(dots)
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme::text())
+                    .child(status.to_string()),
+            )
+            .into_any_element()
+    }
+
     fn render_toast(&mut self, _cx: &mut Context<Self>) -> Option<kite_sdk::gpui::AnyElement> {
         if self.settings_open {
             return None;
+        }
+        if let Some(status) = &self.launching {
+            return Some(self.render_launching_toast(status));
         }
         let (text, is_error) = if let Some(notice) = &self.notice {
             let is_error = notice.contains("失败")
@@ -4954,6 +5395,17 @@ impl Launcher {
             });
         }
 
+        // Whole header band is a native caption drag region (HTCAPTION via
+        // WindowControlArea::Drag). Interactive controls inside the band
+        // (search box, tabs, buttons) call `.occlude()` so they stay clickable;
+        // everything else — title, paddings, spacers — moves the window.
+        let header_height = if self.settings_open {
+            66.
+        } else if self.active_extension.is_some() {
+            58.
+        } else {
+            66.
+        };
         let card = div()
             .relative()
             .flex()
@@ -4969,17 +5421,12 @@ impl Launcher {
             .child(
                 div()
                     .id("title-drag")
+                    .window_control_area(WindowControlArea::Drag)
                     .absolute()
                     .top(px(0.))
                     .left(px(0.))
                     .right(px(0.))
-                    .h(px(12.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this: &mut Launcher, _: &MouseDownEvent, window, _cx| {
-                            hitkit::start_drag(window);
-                        }),
-                    ),
+                    .h(px(header_height)),
             );
 
         if self.settings_open {
@@ -5334,8 +5781,10 @@ impl Render for Launcher {
             let subscription = cx.observe_window_activation(window, |this, window, cx| {
                 // Clicking outside the launcher dismisses it, just like a
                 // native spotlight panel. Plugin views run in the same window,
-                // so this never interferes with extension interaction.
-                if !window.is_window_active() && !this.hidden {
+                // so this never interferes with extension interaction. The
+                // standalone settings window stays open like a detached
+                // extension window so files can be dragged in from Explorer.
+                if !window.is_window_active() && !this.hidden && !this.settings_open {
                     this.hide(window, cx);
                 }
             });
@@ -5377,6 +5826,77 @@ impl Render for Launcher {
                 overlay.push(toast);
             }
         }
+
+        // Full-window drop target for installing extensions from local .zip /
+        // .dll files dragged in from Explorer. It is painted last so its
+        // hitbox is hovered everywhere in the window (even over `.occlude()`
+        // controls); it has normal hitbox behavior and stays transparent
+        // unless a file drag is in progress, so it never steals clicks.
+        let dragging_files = cx.active_drag_is::<ExternalPaths>();
+        let drop_overlay = div()
+            .id("ext-drop-overlay")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .rounded(px(12.))
+            .hover(|style| style)
+            .on_drop::<ExternalPaths>(cx.listener(
+                |this: &mut Launcher, paths: &ExternalPaths, _window, cx| {
+                    this.install_local_paths(paths.paths().to_vec(), cx);
+                },
+            ))
+            .when(dragging_files, |el| {
+                el.border_1()
+                    .border_color(theme::tint(theme::ACCENT, 0xA0))
+                    .bg(theme::tint(theme::ACCENT, 0x22))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(28.))
+                            .py(px(20.))
+                            .rounded(px(14.))
+                            .bg(rgb(0x151B2B))
+                            .border_1()
+                            .border_color(theme::white(0x22))
+                            .child(
+                                div()
+                                    .size(px(44.))
+                                    .rounded(px(12.))
+                                    .bg(theme::tint(theme::ACCENT, 0x2A))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/archive.svg")
+                                            .size(px(22.))
+                                            .text_color(theme::accent()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .child("松开以安装扩展"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme::text_muted())
+                                    .child("支持 .zip 安装包或 .dll 扩展文件"),
+                            ),
+                    )
+            });
+        overlay.push(drop_overlay.into_any_element());
 
         div()
             .id("kite-root")

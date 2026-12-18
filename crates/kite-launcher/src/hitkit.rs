@@ -5,6 +5,7 @@
 use kite_sdk::gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -15,23 +16,50 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DefWindowProcW, DestroyIcon, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-    GetWindowRect, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG,
-    ICON_SMALL, ICONINFO, MINMAXINFO, PostMessageW, SPI_SETWORKAREA, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, SendMessageW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_APP, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SETTINGCHANGE, WNDPROC, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_THICKFRAME,
+    CreateIconIndirect, DefWindowProcW, DestroyIcon, GetClientRect,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO, MINMAXINFO, SPI_SETWORKAREA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_GETMINMAXINFO,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_SETICON,
+    WM_SETTINGCHANGE, WNDPROC, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE,
+    WS_THICKFRAME,
 };
 
 const MIN_W: f32 = 480.;
 const MIN_H: f32 = 360.;
-/// Posted to our own window to start the system caption move loop *after* the
-/// current GPUI input dispatch has returned.
-const KITE_MSG_DRAG: u32 = WM_APP + 10;
+/// Logical height of the borderless caption strip at the very top of each
+/// window. Every view keeps its top padding free of interactive controls, so
+/// this strip can be a native `HTCAPTION` drag region even where the rest of
+/// the header is covered by text fields or buttons. The detached window's
+/// top-bar buttons start 8px below the edge.
+const MAIN_TOP_DRAG_STRIP: f32 = 12.;
+const DETACHED_TOP_DRAG_STRIP: f32 = 8.;
 
 static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+/// Per-window logical height of the caption strip handled directly in our
+/// window procedure (see [`hit_test_caption_strip`]).
+static TOP_DRAG_STRIPS: Mutex<Vec<(isize, f32)>> = Mutex::new(Vec::new());
+
+fn set_top_drag_strip(hwnd: HWND, logical_height: f32) {
+    let mut strips = TOP_DRAG_STRIPS.lock().unwrap();
+    if let Some(entry) = strips.iter_mut().find(|(h, _)| *h == hwnd as isize) {
+        entry.1 = logical_height;
+    } else {
+        strips.push((hwnd as isize, logical_height));
+    }
+}
+
+fn top_drag_strip(hwnd: HWND) -> f32 {
+    TOP_DRAG_STRIPS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(h, _)| *h == hwnd as isize)
+        .map(|(_, height)| *height)
+        .unwrap_or(0.)
+}
 
 pub fn hwnd_of(window: &Window) -> Option<HWND> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -49,6 +77,14 @@ pub fn prepare_window(window: &Window, detached: bool) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
     };
+    set_top_drag_strip(
+        hwnd,
+        if detached {
+            DETACHED_TOP_DRAG_STRIP
+        } else {
+            MAIN_TOP_DRAG_STRIP
+        },
+    );
     unsafe {
         // GPUI sizes the outer window rect as "requested client size + OS
         // frame border" while the title bar is hidden. Capture the real
@@ -213,13 +249,41 @@ pub fn center_on_cursor_monitor(window: &Window, expected_height: f32) {
     }
 }
 
-/// Begin moving the window with the system caption loop. Safe to call from a
-/// GPUI event handler: the actual `SendMessage` happens on the next message.
-pub fn start_drag(window: &Window) {
-    if let Some(hwnd) = hwnd_of(window) {
-        unsafe {
-            PostMessageW(hwnd, KITE_MSG_DRAG, 0, 0);
+/// Switch a window between the launcher-panel style (a tool window pinned to
+/// the topmost band with no taskbar entry) and a regular standalone
+/// application window (taskbar entry, normal z-order), matching the style a
+/// detached extension window gets from [`prepare_window`].
+///
+/// Used when the settings page is opened: it turns the launcher window into
+/// an independent window that stays visible while the user switches to other
+/// applications (for example to drag an extension file in from Explorer).
+pub fn set_standalone_window(window: &Window, standalone: bool) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let updated = if standalone {
+            (ex & !(WS_EX_TOOLWINDOW as isize)) | WS_EX_APPWINDOW as isize
+        } else {
+            (ex & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize
+        };
+        if updated != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated);
         }
+        SetWindowPos(
+            hwnd,
+            if standalone {
+                HWND_NOTOPMOST
+            } else {
+                HWND_TOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 
@@ -273,6 +337,9 @@ unsafe extern "system" fn kite_wndproc(
             if let Some(hit) = unsafe { hit_test_border(hwnd, lparam) } {
                 return hit as LRESULT;
             }
+            if let Some(hit) = unsafe { hit_test_caption_strip(hwnd, lparam) } {
+                return hit as LRESULT;
+            }
         }
         WM_GETMINMAXINFO => {
             unsafe {
@@ -286,12 +353,16 @@ unsafe extern "system" fn kite_wndproc(
             }
             return 0;
         }
-        KITE_MSG_DRAG => {
+        WM_NCLBUTTONDBLCLK if wparam as u32 == HTCAPTION as u32 => {
+            // GPUI's custom title bar regions (WindowControlArea::Drag) and our
+            // caption strip give the system `HTCAPTION`. The default handler
+            // would maximize the window on a double click, which makes no sense
+            // for a compact launcher / detached panel. Treat it as the start of
+            // another caption drag instead.
             unsafe {
                 windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, lparam);
             }
-            return 0;
         }
         _ => {}
     }
@@ -341,6 +412,39 @@ unsafe fn hit_test_border(hwnd: HWND, lparam: LPARAM) -> Option<u32> {
             (_, _, _, true) => HTBOTTOM,
             _ => return None,
         })
+    }
+}
+
+/// Return `HTCAPTION` for the borderless caption strip at the top of the
+/// window (between the resize border and the header's first interactive
+/// control). Outside of the top strip the caption comes from GPUI's
+/// `WindowControlArea::Drag` hitboxes instead; this strip only exists because
+/// GPUI's own hit test gives the top ~8px to resizing and because a directly
+/// computed `HTCAPTION` never depends on the stale mouse hit-test.
+unsafe fn hit_test_caption_strip(hwnd: HWND, lparam: LPARAM) -> Option<u32> {
+    unsafe {
+        let strip = top_drag_strip(hwnd);
+        if strip <= 0. {
+            return None;
+        }
+        let x = (lparam & 0xFFFF) as i16 as i32;
+        let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+        let mut pt = POINT { x, y };
+        if ScreenToClient(hwnd, &mut pt) == 0 {
+            return None;
+        }
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd) as i32;
+        let scale = dpi as f32 / 96.;
+        let border = ((6 * dpi) / 96).max(4);
+        let strip_px = (strip * scale).round() as i32;
+        if pt.x < border || pt.x >= rc.right - border || pt.y < border || pt.y >= strip_px {
+            return None;
+        }
+        Some(HTCAPTION)
     }
 }
 

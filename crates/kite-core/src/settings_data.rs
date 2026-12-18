@@ -182,16 +182,5 @@ pub fn builtin_commands() -> Vec<SearchItem> {
             &["Hide Kite", "Hide to Tray"],
             &["hide,hide to tray,tray,隐藏,收起,托盘,tuopan,yincang"],
         ),
-        SearchItem::new(
-            "cmd:quit",
-            "退出 Kite",
-            "关闭启动器并释放 Alt + Space 热键",
-            Category::Command,
-            "icons/power.svg",
-            0xEF4444,
-            Action::Quit,
-            &["Quit Kite", "Exit"],
-            &["exit,quit,close,退出,关闭,tuichu,tc"],
-        ),
     ]
 }

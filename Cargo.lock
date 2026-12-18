@@ -2385,18 +2385,17 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "async-channel",
  "pinyin",
  "serde",
  "serde_json",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "kite-launcher"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "async-channel",
  "gpui",

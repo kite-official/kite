@@ -81,6 +81,7 @@ pub(crate) struct Asset {
     pub(crate) size: u64,
 }
 
+#[derive(Debug)]
 pub struct InstallOutcome {
     pub repo: String,
     pub tag: String,
@@ -164,11 +165,50 @@ pub fn install_from_release(repo_full_name: &str) -> Result<InstallOutcome, Stri
     let release = latest_release(repo_full_name)?;
     let asset = pick_asset(&release.assets)
         .ok_or_else(|| "最新 Release 中没有可安装的 zip 资源".to_string())?;
-    if asset.size > 128 * 1024 * 1024 {
+    if asset.size > MAX_INSTALL_BYTES {
         return Err("Release 资源超过 128 MB，已取消下载".into());
     }
     let bytes = download(&asset.browser_download_url)?;
     install_zip_bytes(&bytes, repo_full_name, &release.tag_name)
+}
+
+const MAX_INSTALL_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Install an extension from a local `.zip` archive or `.dll` file (drag &
+/// drop onto the launcher window). Local installs have no GitHub source, so
+/// `repo` and `tag` are empty in the returned outcome.
+pub fn install_local_file(path: &Path) -> Result<InstallOutcome, String> {
+    let metadata = fs::metadata(path).map_err(|err| format!("无法读取文件：{err}"))?;
+    if !metadata.is_file() {
+        return Err("只能安装 .zip 或 .dll 文件".into());
+    }
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension != "zip" && extension != "dll" {
+        return Err("仅支持 .zip 或 .dll 文件".into());
+    }
+    if metadata.len() > MAX_INSTALL_BYTES {
+        return Err("安装文件超过 128 MB，已取消安装".into());
+    }
+    match extension.as_str() {
+        "zip" => {
+            let bytes = fs::read(path).map_err(|err| format!("无法读取安装包：{err}"))?;
+            install_zip_bytes(&bytes, "", "")
+        }
+        _ => {
+            crate::plugins::validate_extension_dll(path).map_err(|err| {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("扩展");
+                format!("{name} 不是有效的 Kite 扩展：{err}")
+            })?;
+            install_dll_files(&[path.to_path_buf()], "", "")
+        }
+    }
 }
 
 /// Fetch the latest release tag of a repo (e.g. `v0.1.2`).
@@ -246,7 +286,25 @@ fn install_zip_bytes(bytes: &[u8], repo: &str, tag: &str) -> Result<InstallOutco
         let _ = fs::remove_dir_all(&staging);
         return Err("压缩包中没有找到扩展 DLL".into());
     }
+    // Refuse archives that contain no valid Kite extension at all (all DLLs
+    // are still installed when at least one is valid, so helper DLLs shipped
+    // alongside the extension keep working).
+    if !dll_files
+        .iter()
+        .any(|path| crate::plugins::validate_extension_dll(path).is_ok())
+    {
+        let _ = fs::remove_dir_all(&staging);
+        return Err("压缩包中没有找到有效的 Kite 扩展 DLL".into());
+    }
 
+    let result = install_dll_files(&dll_files, repo, tag);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn install_dll_files(dll_files: &[PathBuf], repo: &str, tag: &str) -> Result<InstallOutcome, String> {
+    let ext_dir = crate::plugins::user_extensions_dir();
+    fs::create_dir_all(&ext_dir).map_err(|err| format!("无法创建扩展目录：{err}"))?;
     let mut installed_files = Vec::new();
     let mut deferred = Vec::new();
     for source in dll_files {
@@ -254,14 +312,20 @@ fn install_zip_bytes(bytes: &[u8], repo: &str, tag: &str) -> Result<InstallOutco
             continue;
         };
         let destination = ext_dir.join(&file_name);
-        if fs::copy(&source, &destination).is_ok() {
+        // Dropping a DLL that already lives in the extensions directory is a
+        // no-op reload; copying it onto itself would truncate the file.
+        let same_file = fs::canonicalize(source)
+            .ok()
+            .zip(fs::canonicalize(&destination).ok())
+            .is_some_and(|(source, destination)| source == destination);
+        if same_file || fs::copy(source, &destination).is_ok() {
             installed_files.push(file_name);
         } else {
             // The destination DLL is probably mapped by this process; stage the
             // replacement beside it and let the next launch swap the files.
             let new_name = format!("{file_name}.new");
             let new_path = ext_dir.join(&new_name);
-            fs::copy(&source, &new_path)
+            fs::copy(source, &new_path)
                 .map_err(|err| format!("无法写入扩展文件 {file_name}：{err}"))?;
             deferred.push((
                 new_path.to_string_lossy().to_string(),
@@ -269,7 +333,6 @@ fn install_zip_bytes(bytes: &[u8], repo: &str, tag: &str) -> Result<InstallOutco
             ));
         }
     }
-    let _ = fs::remove_dir_all(&staging);
     Ok(InstallOutcome {
         repo: repo.to_string(),
         tag: tag.to_string(),
@@ -567,5 +630,61 @@ mod tests {
     #[test]
     fn percent_encodes_unicode() {
         assert_eq!(percent_encode("配色"), "%E9%85%8D%E8%89%B2");
+    }
+
+    #[test]
+    fn local_install_rejects_non_extension_files() {
+        let dir = std::env::temp_dir().join(format!("kite-market-local-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let txt = dir.join("notes.txt");
+        fs::write(&txt, b"hello").unwrap();
+        let err = install_local_file(&txt).unwrap_err();
+        assert!(err.contains(".zip 或 .dll"), "unexpected error: {err}");
+        let missing = dir.join("missing.zip");
+        let err = install_local_file(&missing).unwrap_err();
+        assert!(err.contains("无法读取文件"), "unexpected error: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dll_install_defers_locked_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("kite-market-dll-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let appdata = root.join("appdata");
+        let source_dir = root.join("source");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("kite_ext_demo.dll");
+        fs::write(&source, b"v1").unwrap();
+        let previous = std::env::var_os("APPDATA");
+        // SAFETY: this is the only test in this binary that mutates APPDATA,
+        // and no other test reads it.
+        unsafe { std::env::set_var("APPDATA", &appdata) };
+        let installed = appdata.join("Kite").join("extensions").join("kite_ext_demo.dll");
+        let first = install_dll_files(std::slice::from_ref(&source), "", "").unwrap();
+        assert_eq!(first.installed_files, vec!["kite_ext_demo.dll".to_string()]);
+        assert!(first.deferred.is_empty());
+        assert_eq!(fs::read(&installed).unwrap(), b"v1");
+
+        fs::write(&source, b"v2").unwrap();
+        // Hold the installed DLL open without sharing so fs::copy fails just
+        // like a DLL already mapped by the running launcher.
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&installed).unwrap();
+        let second = install_dll_files(std::slice::from_ref(&source), "", "").unwrap();
+        assert!(second.installed_files.is_empty());
+        assert_eq!(second.deferred.len(), 1);
+        let staged = appdata.join("Kite").join("extensions").join("kite_ext_demo.dll.new");
+        assert_eq!(fs::read(&staged).unwrap(), b"v2");
+        drop(lock);
+        // SAFETY: see above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("APPDATA", value),
+                None => std::env::remove_var("APPDATA"),
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -22,8 +22,6 @@ pub enum Action {
     OpenSettings,
     /// Hide the launcher window.
     Hide,
-    /// Quit Kite.
-    Quit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,16 +13,17 @@ Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按�
 
 ## 功能
 
-- **全局唤起**：默认 `Alt + Space` 全局热键（`RegisterHotKey`），**可在 设置 → 常规 点击「修改」后直接按下新组合键替换**（支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键、方向键等；冲突会即时提示并自动回退），也可点击「取消」或按 `Esc` 放弃；失焦自动隐藏；无边框圆角卡片，去掉系统阴影与边框，可拖动标题栏移动、拖动任意边缘缩放（`WM_NCHITTEST` 自定义描边，最小 480 × 360），设置页打开时自动增高。
-- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存于 `%APPDATA%\Kite\settings.json`。
+- **全局唤起**：默认 `Alt + Space` 全局热键（`RegisterHotKey`），**可在 设置 → 常规 点击「修改」后直接按下新组合键替换**（支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键、方向键等；冲突会即时提示并自动回退），也可点击「取消」或按 `Esc` 放弃；失焦自动隐藏（设置页除外）；无边框圆角卡片，去掉系统阴影与边框，可拖动标题栏移动、拖动任意边缘缩放（`WM_NCHITTEST` 自定义描边，最小 480 × 360）。
+- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存于 `%APPDATA%\Kite\settings.json`。设置页以独立窗口打开（和 `Ctrl + D` 分离的扩展窗口一致：任务栏有入口，标题栏自带置顶 / 最小化 / 关闭按钮），切换到其他应用不会消失。
 - **图标**：开始菜单快捷方式与 UWP 应用通过 `SHGetFileInfoW` 提取真实图标（缓存为 PNG 交给 GPUI 渲染），系统设置 / 工具 / 内置命令使用内嵌 SVG 图标（`assets/icons/*.svg`），不再使用文字占位。
+- **异步独立启动**：启动应用、系统工具、打开文件位置、以管理员身份启动均在后台线程执行，不阻塞界面；启动期间面板保持可见并显示带脉动圆点的「正在启动 …」动效提示，启动成功后自动隐藏，失败时在面板内提示原因。启动统一交给系统 PowerShell 的 `Start-Process`（隐藏控制台窗口，与在资源管理器中双击走同一条 Shell 路径，完整保留快捷方式的目标 / 参数 / 工作目录，支持 `shell:AppsFolder` 商店应用、URI 协议与 `.cpl` / `.msc` 面板；管理员启动使用 `-Verb RunAs` 触发 UAC），被启动的应用独立运行，不作为 `kite.exe` 的子进程挂在进程树下，退出 Kite 也不影响已启动的应用。
 - **搜索**：开始菜单快捷方式、UWP/商店应用（`Get-StartApps`）、约 58 个常用 Windows 设置页（`ms-settings:`）、22 个系统工具、内置命令。
 - **主界面网格与收藏**：空查询时展示主界面网格（仅图标 + 名称）：在搜索结果中右键即可「收藏 / 取消收藏」；收藏置顶并支持在主界面拖动图标手动调整顺序，其余按使用次数（次数相同按最近使用）排序，未使用过的条目按默认顺序排在后面，滚动到底自动加载下一页（无限向下滚动）。网格内支持方向键移动、回车启动，右键也可取消收藏或打开文件位置；收藏列表及手动顺序持久化在 `settings.json` 的 `favorites` 字段。
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
-- **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。
-- **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。
+- **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。除扩展商店外，也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示。
+- **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开：任务栏显示入口、使用普通窗口层级（非置顶，可按需置顶），切到资源管理器等其他应用时保持打开，方便直接拖入扩展文件。
 - **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「复制开发提示词」入口，搜索无结果时也会提供一键复制入口，复制托管在官网的 [GUIDE.md](https://kite-official.github.io/GUIDE.md) 配套提示词并粘贴给任意 AI Agent，即可按照指引开发自己的扩展。
 - **官方扩展**（均已发布，可直接从商店安装）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
@@ -46,7 +47,7 @@ README.md
 LICENSE
 ```
 
-双击 `kite.exe` 运行。**启动器不内置扩展**：打开 **设置 → 扩展商店** 搜索并安装即可（安装到 `%APPDATA%\Kite\extensions`）；也可以手动把扩展 Release 里的 `kite_ext_*.dll` 放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级的 `extensions/` 目录或 `kite.exe` 旁边，启动器会自动发现。
+双击 `kite.exe` 运行。**启动器不内置扩展**：打开 **设置 → 扩展商店** 搜索并安装即可（安装到 `%APPDATA%\Kite\extensions`）；也可以直接把扩展的 `.zip` 安装包或 `.dll` 文件从资源管理器拖入 Kite 主窗口或设置窗口安装（替换正在使用的扩展时需重启 Kite 生效）；还可以手动把扩展 Release 里的 `kite_ext_*.dll` 放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级的 `extensions/` 目录或 `kite.exe` 旁边，启动器会自动发现。
 
 ### 更新
 
@@ -64,13 +65,14 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | `↑` / `↓` | 选择结果 |
 | `Enter` | 打开选中项 / 进入扩展自定义界面；计算器模式下复制结果 |
 | `Tab` / `Shift + Tab` | 切换分类筛选 |
-| `Esc` | 设置页返回搜索；扩展内返回搜索；搜索态隐藏面板 |
+| `Esc` | 关闭设置窗口回到搜索面板；扩展内返回搜索；搜索态隐藏面板 |
 | 扩展内 `Backspace` | 删除关键字字符并退出扩展 |
 | `Ctrl + D` | 扩展激活时将其分离为独立窗口（独立窗口内可置顶 / 最小化 / 关闭） |
 | 拖动标题栏 / 拖动窗口边缘 | 移动窗口 / 调整窗口大小 |
-| 右上角齿轮 | 打开 / 关闭设置页 |
+| 拖入 `.zip` / `.dll` | 从资源管理器拖入 Kite 主窗口或独立设置窗口，安装本地扩展 |
+| 右上角齿轮 | 以独立窗口打开设置（标题栏可置顶 / 最小化 / 关闭） |
 
-若配置的全局热键已被其他程序占用，设置页热键一行会显示黄色提示（程序仍会启动并显示面板，便于排查或在设置页直接修改快捷键）。托盘右键菜单或搜索"退出 Kite"可完全退出进程；点击窗口关闭按钮直接退出。
+若配置的全局热键已被其他程序占用，设置页热键一行会显示黄色提示（程序仍会启动并显示面板，便于排查或在设置页直接修改快捷键）。托盘右键菜单可完全退出进程；点击窗口关闭按钮直接退出。
 
 ### 更多截图
 
@@ -130,8 +132,8 @@ python tools/package.py `
 > 官网开发区块和扩展商店（标题栏按钮与搜索无结果提示）都提供「复制提示词」按钮，点击后会把下面这段提示词复制到剪贴板，粘贴给 Agent 并替换需求占位即可：
 >
 > ```text
-> 请根据以下指引帮我开发一款 kite 插件，需求是：<你的需求写这里>
-> https://kite-official.github.io/GUIDE.md
+> 根据 https://kite-official.github.io/GUIDE.md 指引，开发一款 kite 插件，需求如下。
+> <你的需求写这里>
 > ```
 
 ### 从模板开始
@@ -145,7 +147,7 @@ python tools/package.py `
    - 用固定工具链执行测试、编译 `cdylib`，打包 `<包名>-windows-x64.zip`（内含 DLL）；
    - 上传 Actions 工件，标签触发时创建 GitHub Release 并附带 zip。
 
-自己使用：在 Kite 的 **设置 → 扩展商店** 里搜索仓库（需要给仓库打上 `kite-ext` topic）并点击「安装」，或下载扩展 Release 的 zip 后把 DLL 放进 `%APPDATA%\Kite\extensions`；重启 Kite 后输入扩展关键字，扩展项会排在最前，按回车进入其自定义界面；在扩展界面内按 `Ctrl + D` 可分离为独立窗口。
+自己使用：在 Kite 的 **设置 → 扩展商店** 里搜索仓库（需要给仓库打上 `kite-ext` topic）并点击「安装」，或把扩展 Release 的 zip / DLL 直接拖入 Kite 窗口（也可下载扩展 Release 的 zip 后把 DLL 放进 `%APPDATA%\Kite\extensions`）；重启 Kite 后输入扩展关键字，扩展项会排在最前，按回车进入其自定义界面；在扩展界面内按 `Ctrl + D` 可分离为独立窗口。
 
 ### SDK 能力概览
 
@@ -154,7 +156,7 @@ python tools/package.py `
 - `Extension` trait：`fn new(cx, host) -> Self`、`fn render(&mut self, window, cx) -> impl IntoElement`；
 - `export_extension!` 宏：导出 `ExtensionDescriptor` 与 `kite_extension_entry_v1` 入口；
 - `ExtensionHost`：`keyword()`、`args()`、`notify(cx)`（请求宿主重绘）、`close(cx)`（返回搜索；在独立窗口中则关闭该窗口）、`copy_to_clipboard(cx, text)`；宿主也可用 `HostView::set_on_close` 覆盖关闭行为（`Ctrl + D` 分离窗口即用此把 `close()` 接到窗口关闭）；
-- `kite_sdk::gpui` 与 `prelude`：SDK 内置带补丁的 `gpui 0.3.0`（`crates/kite-sdk/gpui`，新增 `App::element_arena_handle` 解决扩展 DLL 元素 arena 泄漏），扩展只需依赖 `kite-sdk` 一个 crate，不需要单独声明 `gpui`，在代码里通过 `kite_sdk::gpui::...` 或 `use kite_sdk::prelude::*;` 直接写 GPUI 风格代码。
+- `kite_sdk::gpui` 与 `prelude`：SDK 内置带补丁的 `gpui 0.3.0`（`crates/kite-sdk/gpui`，新增 `App::element_arena_handle` 解决扩展 DLL 元素 arena 泄漏，以及 `App::active_drag_is` 供宿主判断外部文件拖拽状态），扩展只需依赖 `kite-sdk` 一个 crate，不需要单独声明 `gpui`，在代码里通过 `kite_sdk::gpui::...` 或 `use kite_sdk::prelude::*;` 直接写 GPUI 风格代码。
 
 图标约定：`assets/icons/` 下的 SVG 都通过 `assets.rs` 内嵌进启动器，可在设置项 / 工具 / 扩展声明中直接引用，例如 `icons/settings.svg`、`icons/wifi.svg`、`icons/palette.svg`（完整列表见 `assets/icons/`，可用名称另见 `crates/kite-launcher/src/assets.rs`）。
 

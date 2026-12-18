@@ -280,6 +280,12 @@ fn is_dll(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
 }
 
+/// Check that `path` is a loadable, ABI-compatible Kite extension DLL. The
+/// library is unloaded again before returning.
+pub fn validate_extension_dll(path: &Path) -> Result<(), String> {
+    LoadedExtension::load(path).map(|_| ())
+}
+
 /// Load every valid extension DLL, collecting human-readable errors for the
 /// ones that failed. `disabled` marks extensions that load but stay out of
 /// the search index; `skip_paths` lists files queued for deletion.
