@@ -25,12 +25,12 @@ use kite_sdk::gpui::{
 };
 use kite_sdk::HostView;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Window geometry (logical pixels). The card fills the whole window: the
 // window itself is transparent only outside the rounded corners, so there is
@@ -39,6 +39,9 @@ pub const WIN_W: f32 = 780.;
 pub const WIN_H_COMPACT: f32 = 514.;
 pub const WIN_H_EXT: f32 = 684.;
 const MAX_RESULTS: usize = 80;
+/// Minimum interval between background `Get-StartApps` lookups (the Start
+/// Menu shortcut scan itself always runs, since it is a cheap directory walk).
+const START_APPS_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 /// Home grid cells rendered per infinite-scroll page.
 const HOME_PAGE_SIZE: usize = 48;
 const GRID_CELL_W: f32 = 112.;
@@ -219,6 +222,17 @@ struct UpdateState {
 }
 
 // ---------------------------------------------------------------------------
+// Installed-app refresh
+// ---------------------------------------------------------------------------
+
+/// One step of a background app rescan: the Start Menu shortcut list is
+/// delivered first (fast), the Store/UWP list later once PowerShell returns.
+enum AppScanEvent {
+    Shortcuts(Vec<SearchItem>),
+    StartApps(Vec<uwp::StartApp>),
+}
+
+// ---------------------------------------------------------------------------
 // Launcher entity
 // ---------------------------------------------------------------------------
 
@@ -288,6 +302,17 @@ pub struct Launcher {
     // --- Search state ---
     all_items: Vec<SearchItem>,
     app_count: usize,
+    /// Start Menu `.lnk` entries from the most recent scan (Store apps are
+    /// merged in when the app section of `all_items` is composed).
+    app_shortcuts: Vec<SearchItem>,
+    /// Store / packaged apps from the last `Get-StartApps` result.
+    uwp_apps: Vec<uwp::StartApp>,
+    /// A background app rescan is running.
+    apps_refresh_in_flight: bool,
+    /// Another rescan was requested while one was running.
+    apps_refresh_pending: bool,
+    /// Start of the last `Get-StartApps` lookup (throttles PowerShell spawns).
+    last_start_apps_fetch: Option<Instant>,
     results: Vec<SearchItem>,
     cursor: usize,
     context_menu: Option<ContextMenuState>,
@@ -354,7 +379,7 @@ pub struct Launcher {
     _activation_sub: Option<Subscription>,
     _hotkey_task: Task<()>,
     _tray_task: Task<()>,
-    _uwp_task: Option<Task<()>>,
+    _apps_task: Option<Task<()>>,
     _update_task: Option<Task<()>>,
     /// Automated-test hook task (`KITE_TEST_DROP` in `KITE_TEST_MODE`).
     _test_drop_task: Option<Task<()>>,
@@ -384,10 +409,9 @@ impl Launcher {
         }
 
         // 2. Start Menu shortcuts + cached Store/UWP apps.
-        let mut apps = indexer::start_menu_shortcuts();
-        if let Some(cached) = uwp::load_start_apps_cache() {
-            indexer::merge_start_apps(&mut apps, &cached);
-        }
+        let app_shortcuts = indexer::start_menu_shortcuts();
+        let uwp_apps = uwp::load_start_apps_cache().unwrap_or_default();
+        let apps = indexer::compose_apps(&app_shortcuts, &uwp_apps);
         let app_count = apps.len();
 
         // 3. Assemble the search index: apps, extensions, tools, settings, commands.
@@ -435,37 +459,28 @@ impl Launcher {
             }
         });
 
-        // 5. Refresh the Store/UWP app cache in the background when stale.
-        let uwp_task = if uwp::cache_is_stale(Duration::from_secs(24 * 3600)) {
-            let refresh_rx = uwp::spawn_start_apps_refresh();
-            let slot_for_uwp = window_slot.clone();
-            Some(cx.spawn(async move |cx| {
-                let Ok(apps) = refresh_rx.recv().await else {
-                    return;
-                };
-                if apps.is_empty() {
-                    return;
-                }
-                for _ in 0..30 {
-                    let handle = slot_for_uwp
-                        .borrow()
-                        .clone()
-                        .and_then(|handle| handle.downcast::<Launcher>());
-                    if let Some(handle) = handle {
-                        let apps = apps.clone();
-                        if handle
-                            .update(cx, |launcher, _window, cx| launcher.merge_uwp(apps, cx))
-                            .is_ok()
-                        {
-                            break;
-                        }
+        // 5. Fresh app scan in the background: programs installed while Kite
+        // was not running (or whose Store apps were not in the cached list)
+        // show up without needing a restart. The same rescan runs whenever
+        // the launcher is summoned.
+        let slot_for_apps = window_slot.clone();
+        let apps_task = cx.spawn(async move |cx| {
+            for _ in 0..30 {
+                let handle = slot_for_apps
+                    .borrow()
+                    .clone()
+                    .and_then(|handle| handle.downcast::<Launcher>());
+                if let Some(handle) = handle {
+                    if handle
+                        .update(cx, |launcher, _window, cx| launcher.refresh_installed_apps(cx))
+                        .is_ok()
+                    {
+                        break;
                     }
-                    cx.background_executor().timer(Duration::from_millis(150)).await;
                 }
-            }))
-        } else {
-            None
-        };
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+        });
 
         // 6. Silent update check against the GitHub releases of kite-official/kite
         // (skipped for automated test runs so they never touch the network).
@@ -520,6 +535,11 @@ impl Launcher {
             installed_last_bounds: None,
             all_items,
             app_count,
+            app_shortcuts,
+            uwp_apps,
+            apps_refresh_in_flight: false,
+            apps_refresh_pending: false,
+            last_start_apps_fetch: None,
             results: Vec::new(),
             cursor: 0,
             context_menu: None,
@@ -561,7 +581,7 @@ impl Launcher {
             _activation_sub: None,
             _hotkey_task: hotkey_task,
             _tray_task: tray_task,
-            _uwp_task: uwp_task,
+            _apps_task: Some(apps_task),
             _update_task: update_task,
             _test_drop_task: None,
         };
@@ -725,25 +745,86 @@ impl Launcher {
         self.active_extension.is_none() && !self.settings_open && self.content.trim().is_empty()
     }
 
-    fn merge_uwp(&mut self, apps: Vec<uwp::StartApp>, cx: &mut Context<Self>) {
-        let existing: HashSet<String> = self
-            .all_items
-            .iter()
-            .map(|item| item.title.to_lowercase())
-            .collect();
-        let mut new_items: Vec<SearchItem> = indexer::start_apps_to_items(&apps)
-            .into_iter()
-            .filter(|item| !existing.contains(&item.title.to_lowercase()))
-            .collect();
-        if new_items.is_empty() {
+    /// Re-scan installed programs (Start Menu shortcuts and, throttled, Store
+    /// apps) on a background thread and fold the result into the search
+    /// index. Called on startup and every time the launcher is summoned, so
+    /// software installed while Kite is running appears without a restart.
+    fn refresh_installed_apps(&mut self, cx: &mut Context<Self>) {
+        if self.apps_refresh_in_flight {
+            // Coalesce bursts of requests (repeated hotkey toggles) into one
+            // trailing rescan once the running one finishes.
+            self.apps_refresh_pending = true;
             return;
         }
-        new_items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-        let added = new_items.len();
-        self.all_items.splice(self.app_count..self.app_count, new_items);
-        self.app_count += added;
-        self.all_items[..self.app_count].sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        self.apps_refresh_in_flight = true;
+        let fetch_start_apps = self
+            .last_start_apps_fetch
+            .is_none_or(|at| at.elapsed() >= START_APPS_REFRESH_INTERVAL);
+        if fetch_start_apps {
+            self.last_start_apps_fetch = Some(Instant::now());
+        }
+        let (tx, rx) = async_channel::unbounded::<AppScanEvent>();
+        std::thread::spawn(move || {
+            let shortcuts = indexer::start_menu_shortcuts();
+            if tx
+                .send_blocking(AppScanEvent::Shortcuts(shortcuts))
+                .is_err()
+            {
+                return;
+            }
+            if !fetch_start_apps {
+                return;
+            }
+            let apps = uwp::fetch_start_apps();
+            if !apps.is_empty() {
+                uwp::save_start_apps_cache(&apps);
+                let _ = tx.send_blocking(AppScanEvent::StartApps(apps));
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let _ = this.update(cx, |launcher, cx| {
+                    match event {
+                        AppScanEvent::Shortcuts(items) => launcher.app_shortcuts = items,
+                        AppScanEvent::StartApps(apps) => launcher.uwp_apps = apps,
+                    }
+                    launcher.apply_app_list(cx);
+                });
+            }
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.apps_refresh_in_flight = false;
+                if std::mem::take(&mut launcher.apps_refresh_pending) {
+                    launcher.refresh_installed_apps(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Recompose the app section of `all_items` from the latest shortcut and
+    /// Store app lists, keeping every non-app entry (extensions, tools,
+    /// settings, commands) untouched.
+    fn apply_app_list(&mut self, cx: &mut Context<Self>) {
+        let apps = indexer::compose_apps(&self.app_shortcuts, &self.uwp_apps);
+        if self.all_items.get(..self.app_count) == Some(apps.as_slice()) {
+            return;
+        }
+        let selected_id = if self.content.trim().is_empty() {
+            None
+        } else {
+            self.results.get(self.cursor).map(|item| item.id.clone())
+        };
+        let app_count = apps.len();
+        let others = self.all_items.split_off(self.app_count);
+        self.all_items = apps;
+        self.all_items.extend(others);
+        self.app_count = app_count;
         self.recompute();
+        if let Some(id) = selected_id {
+            if let Some(index) = self.results.iter().position(|item| item.id == id) {
+                self.cursor = index;
+            }
+        }
         cx.notify();
     }
 
@@ -1944,6 +2025,8 @@ impl Launcher {
         self.reset_session(window);
         self.size_dirty = true;
         self.recompute();
+        // Pick up programs installed while the panel was hidden.
+        self.refresh_installed_apps(cx);
         self.refocus_requested = true;
         // Every summon starts centered on the monitor under the cursor. The
         // window is about to shrink back to the compact search height, so
@@ -2029,6 +2112,8 @@ impl Launcher {
         self.refocus_requested = true;
         self.cursor = 0;
         self.recompute();
+        // The user may have installed something while settings were open.
+        self.refresh_installed_apps(cx);
         cx.notify();
     }
 

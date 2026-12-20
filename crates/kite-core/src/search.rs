@@ -48,7 +48,7 @@ impl Category {
 }
 
 /// A single launchable entry with pre-computed search keys.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchItem {
     pub id: String,
     pub title: String,

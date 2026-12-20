@@ -128,15 +128,19 @@ fn main() {
     let start_hidden = std::env::args().any(|arg| arg == "--hidden" || arg == "--tray");
 
     // Register the global hotkey before creating any window so a conflict is
-    // surfaced inside the UI rather than silently ignored.
+    // surfaced inside the UI rather than silently ignored. Test mode keeps
+    // the hotkey off unless KITE_TEST_HOTKEY opts in (with an isolated
+    // settings file holding a dedicated combination), so a test can drive the
+    // real summon toggle via the hotkey message loop.
     let (hotkey_tx, hotkey_rx) = async_channel::unbounded::<()>();
     hotkey::init(hotkey_tx);
-    hotkey::set_enabled(!test_mode);
-    let hotkey_error = if test_mode {
-        None
-    } else {
+    let hotkey_enabled = !test_mode || std::env::var_os("KITE_TEST_HOTKEY").is_some();
+    hotkey::set_enabled(hotkey_enabled);
+    let hotkey_error = if hotkey_enabled {
         let configured = settings::AppSettings::load().hotkey;
         hotkey::register_config(&configured).err()
+    } else {
+        None
     };
     if let Some(error) = &hotkey_error {
         eprintln!("[kite] 热键注册失败: {error}");

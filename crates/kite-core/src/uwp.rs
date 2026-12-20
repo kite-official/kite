@@ -2,18 +2,18 @@
 //! (`Get-StartApps`, i.e. UWP / Store / packaged apps) and caches the result.
 //!
 //! Enumerating these through PowerShell takes a few hundred milliseconds, so
-//! Kite reads a cache instantly and refreshes it on a background thread.
+//! Kite reads a cache instantly and refreshes it on a background thread
+//! whenever the launcher is summoned or starts up.
 
 use crate::usage::cache_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, SystemTime};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartApp {
     pub name: String,
     pub app_id: String,
@@ -28,20 +28,9 @@ pub fn load_start_apps_cache() -> Option<Vec<StartApp>> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn cache_is_stale(max_age: Duration) -> bool {
-    let Ok(meta) = fs::metadata(cache_path()) else {
-        return true;
-    };
-    let Ok(modified) = meta.modified() else {
-        return true;
-    };
-    SystemTime::now()
-        .duration_since(modified)
-        .map(|age| age > max_age)
-        .unwrap_or(true)
-}
-
-fn save_cache(apps: &[StartApp]) {
+/// Persist the latest `Get-StartApps` result so the next launch starts with
+/// an up-to-date list before its background refresh finishes.
+pub fn save_start_apps_cache(apps: &[StartApp]) {
     let path = cache_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -77,7 +66,11 @@ pub fn fetch_start_apps() -> Vec<StartApp> {
     if !output.status.success() {
         return Vec::new();
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    parse_start_apps(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parse `Get-StartApps` output (`Name<TAB>AppID` per line).
+fn parse_start_apps(text: &str) -> Vec<StartApp> {
     let mut apps = Vec::new();
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
@@ -94,16 +87,19 @@ pub fn fetch_start_apps() -> Vec<StartApp> {
     apps
 }
 
-/// Refresh the Start Menu app list on a worker thread; the result arrives on
-/// the returned channel so the UI never blocks.
-pub fn spawn_start_apps_refresh() -> async_channel::Receiver<Vec<StartApp>> {
-    let (tx, rx) = async_channel::unbounded();
-    std::thread::spawn(move || {
-        let apps = fetch_start_apps();
-        if !apps.is_empty() {
-            save_cache(&apps);
-        }
-        let _ = tx.send_blocking(apps);
-    });
-    rx
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tab_separated_start_apps() {
+        let text = "\u{feff}Calculator\tMicrosoft.WindowsCalculator_8wekyb3d8bbwe!App\n\n  微信\tWeChat!App\nbroken-line\n\tmissing\n";
+        assert_eq!(
+            parse_start_apps(text),
+            vec![
+                StartApp { name: "Calculator".into(), app_id: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into() },
+                StartApp { name: "微信".into(), app_id: "WeChat!App".into() },
+            ]
+        );
+    }
 }
