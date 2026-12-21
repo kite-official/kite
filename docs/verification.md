@@ -165,6 +165,12 @@ PASSED
 - 顺带修复分离窗口内 JSON 编辑器打字无效：CPUI 焦点按窗口独立，同一插件实例在新窗口渲染时 canvas 未聚焦；`kite-ext-json` 改为未聚焦时重新 `ui.focus`（v0.2.2，`d93add1`，43 tests）。离屏探针：detached 注入 `x` 修复前 changed_pixels=0，修复后 135；timestamp 分离窗 207267（正常）。
 - `cargo test --workspace` 全绿、release 重建 0 warning、旧项目名检索为 0；Kite 已重启。
 
+### 2.11 v0.4.1 修复（D23）
+
+- 主页顶部拖动：`main_ui` 根 stack 顶部新增 12 px `.drag_window()` 透明手柄（旧 `hitkit.rs` 的 `MAIN_TOP_DRAG_STRIP = 12`）；header 的 `pt(12)` 保证不遮挡搜索框；布局/截图无变化。
+- 7-Zip Help（`7-zip.chm`）图标：`icons.rs` 候选评分 + JUMBO/EXTRALARGE 择优；`icon_from_shortcut("7-Zip Help.lnk")` 实测由修复前 `64×64, bbox 10×10, opaque 77` 变为 `48×48, bbox 35×40, opaque 910`；`7zFM.exe` 仍为 `64×64, opaque 2668`；`kite-preview --query '7-Zip'` 渲染检查三个 7-Zip 图标视觉一致；新增单元测试 `icons::tests::prefers_the_icon_that_fills_its_canvas`。
+- `cargo test --workspace` 全绿、`cargo build --release --workspace` 0 warning；`kite 0.4.1 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.1` CI 成功并发布。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

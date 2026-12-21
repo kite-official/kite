@@ -29,6 +29,7 @@
 | D20 | 官方/本地扩展迁移到新 SDK（用户要求） | 6 个扩展仓库重写为 CPUI 立即模式 `Plugin`（v0.2.0），构建并安装到扩展目录；见下方 D20 | 单关键字限制、JSON 编辑器简化（无折叠/行号/逐 token 高亮） |
 | D21 | **重新迁移：所有扩展回归旧版布局/功能/样式（用户反馈）** | v0.2.1：JSON 自绘代码编辑器恢复语法着色/行号/折叠/底部工具栏/过滤/toast；monitor/hzero/codehelper/focus/color 按旧截图逐项对齐；见下方 D21 | 宿主 chrome/字体栅格化差异保留；单关键字不变 |
 | D22 | **宿主交互修复：去掉插件视图多余的宿主参数行；恢复 Enter 打开语义与参数透传；修复首次 Ctrl+D 显示主页面** | 见下方 D22（`show_plugin` 门控、`detached_seen_open`/`settings_seen_open` 闩锁） | 输入 `keyword ` 不再自动进入；需 Enter/点击扩展结果 |
+| D23 | **v0.4.1：主窗口顶部 12px 拖动手柄；7-Zip Help（.chm）图标按可见面积择优** | 见下方 D23（`main_ui` 顶部 `.drag_window()`；`icons.rs` 候选打分，`.chm` 改用 48px EXTRALARGE 图标） | 图标缓存首次渲染耗时略增（几十 ms 级） |
 
 ---
 
@@ -210,6 +211,12 @@
 5. **分离窗口（Ctrl+D）顶部也有同样的搜索参数行（用户再次反馈）**：`detached_ui` 里仍保留了上一版加的 `TextInput`（`输入参数（扩展查询）…`）。旧版分离窗口在标题栏（图标/名称/关键字 + 置顶/最小化/关闭）下面直接就是扩展界面（旧 `docs/detached.png` 可证）。已删除该输入行与 `query_changed` 回写逻辑；分离时 `DetachedState.query` 仍然保存并传给 `ctx.query()`（参数在按 Ctrl+D 前已输入）。新增离屏探针（920×680，模拟 detached 窗口）：`plugin-json-detached.png` 显示标题栏 + JSON 编辑器（整高，无搜索框），`timestamp` 分离窗同样正常。
 6. **分离窗口里 JSON 编辑器不接收键盘输入（修复时顺带发现）**：CPUI 的焦点是按窗口独立的；Ctrl+D 复用同一插件实例在新窗口渲染时，JSON 自绘 canvas 的 `want_focus` 已在主窗口消费完，新窗口没有焦点 → 打字无效、必须先点一下编辑器。修复：`kite-ext-json` 在 `want_focus || !resp.focused()` 时请求 `ui.focus(&resp)`（canvas 是该插件唯一可聚焦控件，不会抢其它控件焦点），版本升 **0.2.2**，提交 `d93add1`，43 tests 通过。离屏探针验证：修复前 detached 窗口注入字符 `x` → `changed_pixels=0`；修复后 → `changed_pixels=135`（文本插入）。codehelper 等使用 CPUI `text_input().autofocus()` 的插件在分离窗口自动聚焦正常（探针 timestamp `changed_pixels=207267`）。
 7. 验证汇总：`cargo test --workspace` 全绿（core 21 / launcher 26+1 ignored + home_scroll 1 / sdk 4 / doctest 1）；`cargo build --release --workspace` 0 warning；`kite-preview` 重新生成 6 张 `plugin-*.png`（已无宿主参数行，JSON 编辑器面板得到旧版整高）与 `settings-installed.png`；新增 `plugin-json-detached.png`；重启 Kite 后进程正常、无 `panic.log`。
+
+## D23. v0.4.1：主窗口顶部拖动 + 7-Zip Help 图标过小（用户反馈）
+
+1. **主页上边缘拖动不可用**：旧版 `hitkit.rs` 通过窗口子类化把主窗口顶部 12 px 设为原生 `HTCAPTION` 拖动条（`MAIN_TOP_DRAG_STRIP = 12.`）；迁移到 CPUI 后删除了 hitkit，主窗口无边框但没有任何 `.drag_window()` 区域（只有设置页/分离窗口的标题栏有），所以顶部空白处拖不动。修复：在 `main_ui` 的根 `ui.stack()` 最上层加一个绝对定位的 12 px 高透明容器（`left/right/top 0`、`h(12)`）并 `.drag_window()`。主窗口 header 顶部内边距正好是 `pt(12)`，该条只覆盖搜索框上方的空白边距，不遮挡输入框/按钮；与旧版 strip 高度一致。
+2. **7-Zip Help 图标极小**：它是指向 `7-zip.chm` 的快捷方式。实测 shell 的 JUMBO（256）图像列表对 `.chm` 返回一个 64×64 画布，但真正画出来的只有左上角 10×10 的 glyph（opaque 77 像素）；旧 `hicon_from_image_list` 无条件返回第一个成功的 JUMBO，于是 44 px 图标框里只显示一个小点。同一文件的 EXTRALARGE（48 px）给出正常的 35×40 glyph（910 像素），`SHGetFileInfo(LARGEICON)` 为 32 px / 413 像素。修复：`icons.rs` 改为候选打分——`icon_bbox` 计算不透明包围盒，`icon_score = (可见最大边, opaque 像素数)`，`keep_better_icon` 在 `PrivateExtractIcons(64)` / JUMBO / EXTRALARGE / `ExtractIconEx` / `SHGetFileInfo(32)` 候选中择优；`bitmap_from_image_list` 同时取 JUMBO 与 EXTRALARGE 并择优，`icon_from_file`、`shell_icon`、`icon_from_app_id` 全部走该逻辑。修复后 7-Zip Help 使用 48×48（bbox 35×40）图标，`kite-preview --query '7-Zip'` 中与 7-Zip / 7-Zip File Manager 图标大小一致；7zFM 仍取 64×64（2668 像素）不变。新增单元测试 `prefers_the_icon_that_fills_its_canvas`（合成 64 画布角落 10px glyph vs 48 画布 35×40 glyph，先后顺序无关地择优）。
+3. **版本与发布**：`0.4.0 → 0.4.1`（root `Cargo.toml` / `Cargo.lock` / README / 官网 / GUIDE 的当前版本引用；历史 "从 v0.4.0 起" 保留）；tag `v0.4.1` 触发 CI Build + Release（`KiteSetup-0.4.1.exe` + `kite-windows-x64.zip`）。扩展版本不变（仍兼容 v0.4.x）。
 
 ## 其它行为细节（保守沿用旧版）
 

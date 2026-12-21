@@ -236,12 +236,67 @@ const ICON_SIZE: u32 = 64;
 const IID_IIMAGE_LIST: GUID = GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
 const ILD_TRANSPARENT: u32 = 1;
 
-/// Fetch `index` from the shell's jumbo (256 px) system image list, falling
-/// back to the extra-large (48 px) list. Returned HICON must be destroyed.
-unsafe fn hicon_from_image_list(index: i32) -> Option<HICON> {
+/// Bounding box of visible pixels `(min_x, min_y, max_x, max_y, opaque_count)`.
+/// Some shell image lists hand back a large canvas with a tiny 16 px glyph
+/// squatting in one corner (classic `.chm` help files, for example). Such a
+/// bitmap looks minuscule when drawn at 44 px, so candidate icons are compared
+/// by how much of their canvas is actually painted.
+fn icon_bbox(bitmap: &Bitmap) -> (u32, u32, u32, u32, usize) {
+    let (w, h) = bitmap.size();
+    let rgba = bitmap.rgba();
+    let (mut min_x, mut min_y, mut max_x, mut max_y, mut opaque) = (w, h, 0, 0, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            let alpha = rgba[((y * w + x) * 4 + 3) as usize];
+            if alpha > 8 {
+                opaque += 1;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    (min_x, min_y, max_x, max_y, opaque)
+}
+
+/// Ranking used to pick the most convincing icon among several shell sources:
+/// visible glyph size first, then the number of painted pixels.
+fn icon_score(bitmap: &Bitmap) -> (u32, usize) {
+    if bitmap.size().0 == 0 || bitmap.size().1 == 0 {
+        return (0, 0);
+    }
+    let (min_x, min_y, max_x, max_y, opaque) = icon_bbox(bitmap);
+    if opaque == 0 {
+        return (0, 0);
+    }
+    let width = max_x.saturating_sub(min_x) + 1;
+    let height = max_y.saturating_sub(min_y) + 1;
+    (width.max(height), opaque)
+}
+
+fn keep_better_icon(best: &mut Option<Bitmap>, candidate: Option<Bitmap>) {
+    let Some(candidate) = candidate else {
+        return;
+    };
+    if best
+        .as_ref()
+        .is_none_or(|current| icon_score(&candidate) > icon_score(current))
+    {
+        *best = Some(candidate);
+    }
+}
+
+/// Fetch `index` from the shell's system image lists. The jumbo (256 px) list
+/// is preferred, but its icon is only used when it actually beats the
+/// extra-large (48 px) one: for `.chm` files the jumbo entry is a 64 px canvas
+/// holding a ~10 px glyph in the corner, while extra-large draws the full
+/// 48 px icon. Returns the best converted bitmap.
+unsafe fn bitmap_from_image_list(index: i32) -> Option<Bitmap> {
     if index < 0 {
         return None;
     }
+    let mut best: Option<Bitmap> = None;
     unsafe {
         for shil in [SHIL_JUMBO, SHIL_EXTRALARGE] {
             let mut list: *mut c_void = std::ptr::null_mut();
@@ -258,11 +313,13 @@ unsafe fn hicon_from_image_list(index: i32) -> Option<HICON> {
             let hr = get_icon(list, index, ILD_TRANSPARENT, &mut hicon);
             com_release(list);
             if hr == 0 && !hicon.is_null() {
-                return Some(hicon);
+                let bitmap = hicon_to_bitmap(hicon);
+                DestroyIcon(hicon);
+                keep_better_icon(&mut best, bitmap);
             }
         }
     }
-    None
+    best
 }
 
 unsafe fn shell_system_index_ptr(path: *const u16, flags: u32) -> Option<i32> {
@@ -292,6 +349,7 @@ unsafe fn shell_system_index(wide_path: &[u16], flags: u32) -> Option<i32> {
 fn icon_from_file(path: &str, icon_index: i32) -> Option<Bitmap> {
     let wide_path = wide(path);
     unsafe {
+        let mut best: Option<Bitmap> = None;
         // Ask for a 64 px icon directly so multi-resolution resources (most
         // modern apps ship 48/64/256 px entries) are decoded at native detail.
         let mut large: HICON = std::ptr::null_mut();
@@ -309,19 +367,11 @@ fn icon_from_file(path: &str, icon_index: i32) -> Option<Bitmap> {
         if count > 0 && !large.is_null() {
             let bitmap = hicon_to_bitmap(large);
             DestroyIcon(large);
-            if bitmap.is_some() {
-                return bitmap;
-            }
+            keep_better_icon(&mut best, bitmap);
         }
         if icon_index == 0 {
             if let Some(index) = shell_system_index(&wide_path, 0) {
-                if let Some(hicon) = hicon_from_image_list(index) {
-                    let bitmap = hicon_to_bitmap(hicon);
-                    DestroyIcon(hicon);
-                    if bitmap.is_some() {
-                        return bitmap;
-                    }
-                }
+                keep_better_icon(&mut best, bitmap_from_image_list(index));
             }
         }
         if icon_index > 0 {
@@ -330,10 +380,11 @@ fn icon_from_file(path: &str, icon_index: i32) -> Option<Bitmap> {
             if count > 0 && !large.is_null() {
                 let bitmap = hicon_to_bitmap(large);
                 DestroyIcon(large);
-                if bitmap.is_some() {
-                    return bitmap;
-                }
+                keep_better_icon(&mut best, bitmap);
             }
+        }
+        if best.is_some() {
+            return best;
         }
         shell_icon(&wide_path)
     }
@@ -341,14 +392,9 @@ fn icon_from_file(path: &str, icon_index: i32) -> Option<Bitmap> {
 
 unsafe fn shell_icon(wide_path: &[u16]) -> Option<Bitmap> {
     unsafe {
+        let mut best: Option<Bitmap> = None;
         if let Some(index) = shell_system_index(wide_path, 0) {
-            if let Some(hicon) = hicon_from_image_list(index) {
-                let bitmap = hicon_to_bitmap(hicon);
-                DestroyIcon(hicon);
-                if bitmap.is_some() {
-                    return bitmap;
-                }
-            }
+            keep_better_icon(&mut best, bitmap_from_image_list(index));
         }
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let ok = SHGetFileInfoW(
@@ -358,12 +404,12 @@ unsafe fn shell_icon(wide_path: &[u16]) -> Option<Bitmap> {
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_ICON | SHGFI_LARGEICON,
         );
-        if ok == 0 || info.hIcon.is_null() {
-            return None;
+        if ok != 0 && !info.hIcon.is_null() {
+            let bitmap = hicon_to_bitmap(info.hIcon);
+            DestroyIcon(info.hIcon);
+            keep_better_icon(&mut best, bitmap);
         }
-        let bitmap = hicon_to_bitmap(info.hIcon);
-        DestroyIcon(info.hIcon);
-        bitmap
+        best
     }
 }
 
@@ -407,15 +453,12 @@ fn icon_from_app_id(app_id: &str) -> Option<Bitmap> {
         if hr < 0 || pidl.is_null() {
             return None;
         }
+        let mut best: Option<Bitmap> = None;
         // Prefer the shell's high-resolution system image list so the icon is
-        // crisp on high-DPI displays.
+        // crisp on high-DPI displays; keep the 32 px shell icon as fallback
+        // when the image list entry is tiny/empty.
         if let Some(index) = shell_system_index_ptr(pidl as *const u16, SHGFI_PIDL) {
-            if let Some(hicon) = hicon_from_image_list(index) {
-                let bitmap = hicon_to_bitmap(hicon);
-                DestroyIcon(hicon);
-                CoTaskMemFree(pidl as *mut c_void);
-                return bitmap;
-            }
+            keep_better_icon(&mut best, bitmap_from_image_list(index));
         }
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let ok = SHGetFileInfoW(
@@ -426,12 +469,12 @@ fn icon_from_app_id(app_id: &str) -> Option<Bitmap> {
             SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
         );
         CoTaskMemFree(pidl as *mut c_void);
-        if ok == 0 || info.hIcon.is_null() {
-            return None;
+        if ok != 0 && !info.hIcon.is_null() {
+            let bitmap = hicon_to_bitmap(info.hIcon);
+            DestroyIcon(info.hIcon);
+            keep_better_icon(&mut best, bitmap);
         }
-        let bitmap = hicon_to_bitmap(info.hIcon);
-        DestroyIcon(info.hIcon);
-        bitmap
+        best
     }
 }
 
@@ -612,6 +655,38 @@ fn box_resize_rgba(src: &[u8], w: u32, h: u32, new_w: u32, new_h: u32) -> Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_the_icon_that_fills_its_canvas() {
+        // A 64 px canvas holding a 10 px glyph in the corner (the shell's
+        // jumbo entry for `.chm` files looks like this).
+        let mut tiny = vec![0u8; 64 * 64 * 4];
+        for y in 1..11 {
+            for x in 1..11 {
+                tiny[((y * 64 + x) * 4)..((y * 64 + x) * 4) + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let tiny = Bitmap::from_rgba(64, 64, tiny).unwrap();
+        // A 48 px canvas with a proper 35 x 40 glyph.
+        let mut proper = vec![0u8; 48 * 48 * 4];
+        for y in 3..43 {
+            for x in 7..42 {
+                proper[((y * 48 + x) * 4)..((y * 48 + x) * 4) + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let proper = Bitmap::from_rgba(48, 48, proper).unwrap();
+
+        // Order must not matter: the filled canvas wins either way.
+        let mut best: Option<Bitmap> = None;
+        keep_better_icon(&mut best, Some(tiny.clone()));
+        keep_better_icon(&mut best, Some(proper.clone()));
+        assert_eq!(best.unwrap().size(), (48, 48));
+
+        let mut best: Option<Bitmap> = None;
+        keep_better_icon(&mut best, Some(proper.clone()));
+        keep_better_icon(&mut best, Some(tiny));
+        assert_eq!(best.unwrap().size(), (48, 48));
+    }
 
     #[test]
     fn box_resize_averages_blocks() {

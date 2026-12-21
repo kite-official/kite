@@ -601,6 +601,19 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         if ui.files_hovering() {
             drop_overlay(ui, &t);
         }
+        // Old `hitkit.rs` treated the top 12 px of the borderless main window
+        // as a native caption drag strip (`MAIN_TOP_DRAG_STRIP = 12`). The
+        // header starts with `pt(12)`, so this overlay only covers the empty
+        // margin above the search bar and does not steal clicks from it.
+        ui.container(
+            Style::row()
+                .absolute()
+                .left(0.0)
+                .right(0.0)
+                .top(0.0)
+                .h(12.0),
+        )
+        .drag_window();
     });
 }
 
