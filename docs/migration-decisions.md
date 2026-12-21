@@ -27,6 +27,7 @@
 | D18 | 视觉/布局回归旧版 Kite（试运行反馈） | 整窗 155° 海军蓝渐变卡片、旧搜索栏/网格/结果行/Toast/设置页头部与行样式；见下方 D18 | 分类 Tab 与浅色主题为新增，沿用旧视觉语言 |
 | D19 | ABI 命名彻底去第三方项目名（用户要求） | 导出符号改为 `kite_plugin_*`；全仓库清除外部项目名称；见下方 D19 | 中间版本 SDK 编译的 DLL 不兼容（未发布） |
 | D20 | 官方/本地扩展迁移到新 SDK（用户要求） | 6 个扩展仓库重写为 CPUI 立即模式 `Plugin`（v0.2.0），构建并安装到扩展目录；见下方 D20 | 单关键字限制、JSON 编辑器简化（无折叠/行号/逐 token 高亮） |
+| D21 | **重新迁移：所有扩展回归旧版布局/功能/样式（用户反馈）** | v0.2.1：JSON 自绘代码编辑器恢复语法着色/行号/折叠/底部工具栏/过滤/toast；monitor/hzero/codehelper/focus/color 按旧截图逐项对齐；见下方 D21 | 宿主 chrome/字体栅格化差异保留；单关键字不变 |
 
 ---
 
@@ -180,6 +181,23 @@
 - 旧 GPUI 协议的自绘输入/实体/`cx.spawn`/`kite_extension_*` 导出全部删除；剪贴板读取用 `ui.clipboard_text()`，复制/通知用 `ctx.copy_text`/`ctx.notify`，定时刷新用 `ui.request_repaint_after` + `Instant`，所有插件均由 CPUI 立即模式绘制并随宿主主题适配深浅色。
 - **本地安装**：先把 `%APPDATA%\Kite\extensions` 原有 4 个旧 GPUI DLL（codehelper/hzero_crypto/json/monitor）备份到 `D:\Desktop\kite-official\extensions-backup-gpui-20261221\`，再复制 6 个新 DLL（新增 focus、color）到 `%APPDATA%\Kite\extensions`。用新宿主 `kite-preview`（`KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions`、隔离 `KITE_DATA_DIR`）验证：设置→扩展管理 显示 **6 个已启用扩展、0 错误**；`--ext-keyword` 逐一为 `json/mon/timestamp/timer/color/hzero` 均输出对应 `plugin: … v0.2.0` 且无 `plugin error`；六张新预览图在 `docs/screenshots/plugin-{json,monitor,codehelper,focus,color,hzero}.png`。
 - 所有扩展仓库对旧项目名的检索均为空；主 Kite 仓库仍保持干净。
+
+## D21. 第二轮扩展迁移：回归旧版布局、功能与样式（用户反馈「面目全非且没有代码着色」）
+
+第一轮把 JSON 编辑器简化成 plain `textarea`（无语法着色/行号/折叠/旧工具栏），其他扩展也各自换了排版。用户要求重新迁移、所有扩展对照旧版尽量保留原本布局/功能/样式。逐一对照 `git show HEAD~1` 旧源码与 `D:\Desktop\kite-official\old-shots\*` 旧截图后重做（各扩展仓库独立提交，未 push；主仓库代码未改）：
+
+| 扩展 | v0.2.1 提交 | 测试 | 新 DLL 大小 | 回归内容 |
+| --- | --- | --- | --- | --- |
+| kite-ext-json | `f6e836e` | 43 passed | 2,005,504 B | **完全重写 UI**：CPUI `canvas(...).ime().track_pointer()` 自绘代码编辑器（新增 `src/editor.rs` 21 个纯逻辑测试 + 离屏交互测试）。旧版 8px 圆角深色面板；58px 行号栏（右对齐，当前行高亮）；折叠箭头 `⌄/›` 单击折叠/展开；旧色语法着色（Key `#9CDCFE`、String `#CE9178`、Number `#B5CEA8`、true/false/null `#569CD6`、标点 `#D4D4D4`、普通 `#E6EAF2`，选区 `#264F78CC`、光标 `#F59E0B`）；鼠标点击定位/拖选、Shift 点击/方向键扩选、Home/End/PageUp/PageDown、Enter、Tab 两空格、Ctrl+A/C/V/X、撤销重做 Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y、IME 预编辑与候选定位；滚轮滚动只画可见行并裁剪。底部旧版工具栏：`this` + JS 过滤输入框（旧 placeholder 原文、实时只读预览、错误提示、回车/清空/点击编辑区返回）+ 8 个图标按钮（`{}` 格式化、去注释、折叠全部、展开全部、压缩复制、压缩转义复制、`<>` 转 XML、页面图标转 TypeScript，旧顺序/tooltip/hover）；右下角 toast（成功绿边 3.2s / 错误红边 4.8s，不再常驻）；旧版 10 行示例 JSON、查询 JSON/`json url ...`/首帧剪贴板自动带入；`json_core.rs` 原样保留 10 测试 |
+| kite-ext-monitor | `0ef8d63` | 14 passed | 1,999,872 B | `src/view.rs` 基本重写：整高圆角面板；面板内顶部行左侧 `系统监控` 15px + 绿点实时状态、**右上**「暂停/继续」「复制报告」胶囊按钮；4 张 106px 指标卡（去掉图标，标签 + 右上色点 + 26px 数值 + 说明 + 底部 5px 轨道色条，蓝紫/绿/琥珀/青色系）；进程面板 `h_fill` 延伸到底（去掉新版的列头/斑马纹/底部说明与按钮），列宽/行高/字号/CPU 分色按旧版；采样/暂停/复制报告逻辑与测试保留 |
+| kite-ext-hzero-crypto | `ddbc9c7` | 25 passed | 1,895,936 B | 恢复旧版紧凑琥珀表单：`header`（加密/解密 tab chips + 右侧 `HZERO EncryptionUtils.AES`）→ 内容/密钥两行（标签 40px + 38px 高单行输入 + URL-safe/默认/生成按钮）→ 结果面板（标题 + 元数据 + 琥珀「复制」+ 等宽结果）→ 底部 `AES/ECB/PKCS5Padding · 密钥 N 字节 · AES-128` 状态行；旧面板 160° 渐变 `#121725→#0A0D15`、琥珀 `#FBBF24`；移除上一版的大标题/textarea/大 alert/底部工具条（粘贴仍可 Ctrl+V/右键）；`src/hzero.rs` 与 Java 向量未动；新增旧截图向量等 5 个测试 |
+| kite-ext-codehelper | `c967762` | 15 passed | 2,039,808 B | 对齐旧版：独立 `Palette`（`SKY #60A5FA`、面板 `#10131A`、卡片 `#15181E`、输入框 `#14171F` + 蓝边 `#325077`、复制按钮 `#1E2939/#345279/#60A5FA`）；`-12px` 外边距恢复通栏；38px 标签栏 + 分隔线、选中 tab 26px 高圆角 6 无边框蓝色 tint chip；52px 输入行/38px 输入框 + 68×26 中性「其他时区」按钮；48px 结果卡片、标签列 96–200px 自适应、12.5px 等宽值；**蓝描边无图标「复制」按钮 45×26**；小写/大写改回两个 45×28 按钮；时区面板/页脚弯引号文案按旧版；所有 10 工具功能/解析逻辑保留，新增 2 个配色/列宽测试 |
+| kite-ext-focus | `8ed7525` | 12 passed | 1,882,112 B | 30px 全圆角阶段胶囊（选中 accent 0x28 底/0x55 边/accent 字，未选白 0x0A）；206px 环/半径 88/11px 轨道 + 纯 accent 弧 + 末端圆点（去掉起点点）；50px semibold 倒计时；状态/文案配色按旧源码；底部去掉图标：重置/下一阶段 40px 描边胶囊、**主按钮 150×42 渐变(accent→accent2 120°) + 深色粗体字**、复制进度为无图标文字链接；「开始专注」统一文案；保留全部计时/阶段/提示音/复制逻辑与测试 |
+| kite-ext-color | `7a7a627` | 11 passed | 2,110,976 B | 对齐旧版：标题行 28px/随机配色无图标胶囊（白 0x0A 底 0x16 边）；预览卡 228×520 圆角 18、边框白 0x1E；编码卡片行距 8/44px 高圆角 11/底色 0x06 边 0x0C、标签 10px dim、复制高亮青色 `#22D3EE`；RGB 通道框 34px、± 改回 22×22 文字小方钮；色板选中改回 1px 内描边叠在色块本身（与旧图逐像素对齐）；自定义 HEX 行保留在色板下方空白处不挤压原布局；测试保留 |
+
+- 安装：停掉正在运行的 Kite → 上一版（第一轮 v0.2.0）6 个 DLL 备份到 `D:\Desktop\kite-official\extensions-backup-v0.2.0-20261221\`（原始 GPUI DLL 备份仍在 `extensions-backup-gpui-20261221\`）→ 新 v0.2.1（hzero 0.2.0）DLL 覆盖到 `%APPDATA%\Kite\extensions`。
+- 验证：`kite-preview`（debug 宿主，已含 `kite_plugin_*` ABI 与 Enter 修复）在 `KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions` 下六个关键字逐一输出 `plugin: … v0.2.1`（hzero v0.2.0）、无 `plugin error`；`plugin-{json,monitor,codehelper,focus,color,hzero}.png` 与 `settings-installed.png` 已用新版重新生成并肉眼与旧截图对照（JSON 行号/着色/折叠/底部工具栏布局与旧版一致；monitor 顶部按钮/卡片/满高进程面板；hzero 紧凑琥珀表单；codehelper 旧卡片与蓝描边复制按钮；focus 渐变主按钮与胶囊；color 近逐像素一致）。
+- 已知差异（源于新宿主/字体，不是扩展逻辑）：新宿主比旧版多扩展标签头下的一行搜索参数输入，内容区高度少约 30px；CPUI 字体栅格化与旧 GPUI Consolas 宽度略异（扩展内已做字距/列宽补偿）；旧版无浅色主题、新主题为对应浅色设计。JSON 详见 D21 表中的简化项（无横向滚动/拖选不自动滚动/无双击三击选词/Ctrl+方向键单字符/过滤框长文本截断/画布不暴露无障碍文本）。
 
 ## 其它行为细节（保守沿用旧版）
 

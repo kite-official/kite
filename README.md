@@ -28,14 +28,14 @@ Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写�
 - **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。键入 `关键字 + 空格` 时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 删掉关键字 / 隐藏面板时调用 `destroy`；插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
 - **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；分离窗口可继续输入扩展查询参数。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
 - **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
-- **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.2` / CPUI 0.4.2 立即模式**；各仓库已提交 v0.2.0 版本，尚未 push。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，需等各仓库重新发布 Release）：
-  - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 主关键字 `timer` 番茄钟（CPUI 自绘环形进度、三阶段、暂停/继续/下一阶段、完成提示音）；
-  - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 主关键字 `mon` 系统监控（CPU/内存/磁盘/网络实时卡片 + 进程 Top、暂停、复制报告；`request_repaint_after` 1s 刷新）；
-  - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — 主关键字 `json` JSON 编辑器（CPUI `textarea` 编辑 + 实时校验/行列号、格式化/去注释/压缩复制/转义复制/转 XML/转 TypeScript/剪贴板导入、JS 过滤预览；URL 参数转 JSON 折叠为 `json url a=1&b=2` 或工具栏面板）；
-  - [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 主关键字 `timestamp` 编码小助手（时间戳/UUID/6 种哈希/Base64 编解码/URL 编解码/Unicode/进制/HTML 转义 10 个工具标签页；旧 `md5 hello` 形式改为 `timestamp md5 hello`，否则输入作为当前工具内容）；
+- **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.2` / CPUI 0.4.2 立即模式，并按旧版截图回归了原本的布局、功能与样式**；各仓库已提交 v0.2.1（hzero 0.2.0），尚未 push。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，需等各仓库重新发布 Release）：
+  - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 主关键字 `timer` 番茄钟（旧版外观：胶囊阶段 chip、206px 进度环 + 圆头弧、50px 倒计时、渐变主按钮、重置/下一阶段、复制进度、完成提示音）；
+  - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 主关键字 `mon` 系统监控（旧版仪表盘布局：面板内标题行 + 右上「暂停/复制报告」、四张带色点与底部强调线的指标卡、占满剩余高度的 Top 进程面板；`request_repaint_after` 1s 刷新）；
+  - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — 主关键字 `json` JSON 编辑器（**恢复旧版自绘代码编辑器**：语法着色 Key `#9CDCFE` / String `#CE9178` / Number `#B5CEA8` / true·false·null `#569CD6`、行号栏 + 折叠箭头/折叠展开、当前行高亮、光标/选区/鼠标定位与拖选、键盘与中文 IME、Ctrl+A/C/V/X/Z/Y 撤销重做；底部 `this` + JS 过滤输入框 + 8 个图标工具按钮（格式化 `{}`、去注释、折叠全部、展开全部、压缩复制、转义复制、转 XML、转 TypeScript）、右下角 toast；用 CPUI `canvas` + `ime()` + `key_pressed_on` 自绘实现，不再用 plain textarea）；
+  - [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 主关键字 `timestamp` 编码小助手（旧版布局：通栏面板 + 38px 标签栏（选中无边框蓝色 tint chip）+ 带蓝边的输入行 + 48px 结果卡片 + 蓝描边「复制」按钮 + 底部提示；10 个工具全部保留：时间戳/UUID/6 哈希/Base64 编解码/URL 编解码/Unicode/进制/HTML 转义；旧 `md5 hello` 形式改为 `timestamp md5 hello`）；
   - [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 主关键字 `color` 色彩工作台（HEX/RGB/HSL/HSV/CMYK 点击复制、通道 ±8、随机配色、16 色预设、自定义 HEX 输入、WCAG 对比度），也是新 ABI 的扩展模板仓库；
-  - [kite-ext-hzero-crypto](https://github.com/kite-official/kite-ext-hzero-crypto)（本地仓库 `D:\WorkProjects\workspace\repos\kite-ext-hzero-crypto`）— 主关键字 `hzero` HZERO 数据库字段加解密（AES/ECB/PKCS5Padding、默认/生成密钥、URL-safe、`ENC(...)` 解包、从剪贴板粘贴、复制结果；保留 Java 测试向量）。
-  - **ABI v1 单关键字说明**：旧 GPUI 协议允许一个 DLL 声明多个命令关键字/别名；ABI v1 的 `PluginManifest` 只有一个 `KEYWORD`。以上扩展统一只注册主关键字，别名不再出现在搜索中；多工具扩展通过插件内标签页或 `关键字 + 工具名 + 参数`（如 `timestamp md5 hello`、`json url ...`）访问。各扩展的简化项见其 README。
+  - [kite-ext-hzero-crypto](https://github.com/kite-official/kite-ext-hzero-crypto)（本地仓库 `D:\WorkProjects\workspace\repos\kite-ext-hzero-crypto`）— 主关键字 `hzero` HZERO 数据库字段加解密（**恢复旧版紧凑琥珀色表单**：加密/解密 chips + `HZERO EncryptionUtils.AES`、内容/密钥两行输入 + URL-safe/默认/生成、结果面板 + 复制、底部算法与密钥长度状态行；AES/ECB/PKCS5Padding、`ENC(...)` 解包、保留 Java 测试向量）。
+  - **ABI v1 单关键字说明**：旧 GPUI 协议允许一个 DLL 声明多个命令关键字/别名；ABI v1 的 `PluginManifest` 只有一个 `KEYWORD`。以上扩展统一只注册主关键字，别名不再出现在搜索中；多工具扩展通过插件内标签页或 `关键字 + 工具名 + 参数`（如 `timestamp md5 hello`、`json url ...`）访问。各扩展 README 记录了与旧版的细微差异（宿主多出的搜索参数行导致内容区略矮、CPUI 字体度量差异等）。
 
 ## 下载与安装
 
@@ -255,7 +255,7 @@ export_plugin!(Hello);
 ## 已知限制与待真机确认
 
 - **旧 GPUI 扩展不兼容**：必须用 `kite-sdk 0.2` 按 ABI v1 重写并重新发布，宿主会明确提示。官方 6 个扩展已在各自仓库完成迁移（v0.2.0、`kite_plugin_*` 符号），本地已构建并备份旧 DLL 后安装到 `%APPDATA%\Kite\extensions`；尚未 push 到 GitHub。
-- **ABI v1 单关键字限制**：每个扩展 DLL 只暴露一个 `KEYWORD`；旧扩展的多关键字/别名不再直接触发搜索项（详见各扩展 README 与 `docs/migration-decisions.md` D20）。JSON 编辑器在 CPUI `textarea` 上重建：保留编辑、校验、格式化/去注释/压缩/转义/XML/TS 复制与完整 JS 过滤预览，但**没有行号、代码折叠和逐 token 语法高亮**（仅错误行背景高亮）。
+- **ABI v1 单关键字限制**：每个扩展 DLL 只暴露一个 `KEYWORD`；旧扩展的多关键字/别名不再直接触发搜索项（详见各扩展 README 与 `docs/migration-decisions.md` D20/D21）。JSON 编辑器已恢复旧版自绘编辑器（语法着色、行号、折叠、选区/光标、底部筛选 + 图标工具栏）；与旧版的差异仅为：无横向滚动、拖选不自动滚动、无双击/三击选词、Ctrl+←/→ 按单字符移动、过滤框长文本截断显示、画布不暴露无障碍文本；URL 参数功能折叠为 `json url ...`。其余扩展已按旧截图回归布局与样式（monitor 面板填满剩余高度、hzero 恢复紧凑表单、codehelper/focus/color 对齐旧版配色与控件）。
 - **同时只有一个活跃插件实例**：`Ctrl+D` 分离后由分离窗口继续渲染同一实例；此时用热键唤回主面板会关闭分离窗口并销毁实例（旧版 GPUI 可同时保留两个独立视图）。
 - **拖拽排序**：CPUI 无内置拖放持有 API，收藏拖动由自绘指针状态机实现，并保留右键「收藏上移 / 收藏下移」降级；真机手感与触控/高 DPI 指针捕获待确认。首页网格的无限滚动已按旧版恢复（`ui.scroll_metrics` 检测距底部 ≤ 140 px 自动加载下一页，`ui.scroll_into_view` 让键盘选中项跟随滚动；`home_autoload_mark` 避免陈旧滚动指标在同一位置连跳多页），并有离屏回归测试 `tests/home_scroll.rs` 验证键盘滚动与滚轮触底加载。
 - **Win 键录制**：CPUI 0.4.2 的修饰键状态不包含 Super，录制含 Win 的组合键通过 `GetAsyncKeyState(VK_LWIN/VK_RWIN)` 采样；手写 `settings.json` 中的 `win+…` 配置仍按旧版解析。仅按修饰键不会产生组合键，需再按一个基础键。

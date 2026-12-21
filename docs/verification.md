@@ -138,6 +138,23 @@ PASSED
 - 修复（用户反馈「编码小助手能打开，json 编辑器无法打开」）：真实键盘路径下输入 `json` 后按 Enter（点击搜索结果同理）时，`activate_item(Action::OpenExtension)` 只设置了 `need_focus`、没有把查询规范化为带尾随空格的 `json `，而 `split_plugin_query` 要求 `<keyword> ` 前缀带空白，导致插件视图不激活；编码小助手能打开是因为用户手动输入了带空格的 `timestamp `。现 `activate_item` 对未带尾随空格的扩展结果一律写入 `"{keyword} "`、重置游标并重算；用 CPUI `Offscreen` 注入真实键盘事件（逐字符 `input.text.push` + `Key::Enter`）回归验证：修复前 `json` / `timestamp` 按 Enter 后 `active=None, query` 不变；修复后二者 `query="json "` / `"timestamp "`、`active=Some("JSON 编辑器 (json) v0.2.0")` / `Some("编码小助手 (timestamp) v0.2.0")`、无 plugin error（临时探针测试，验证后已删除以免依赖本机已安装扩展）。release 重建后已重启 Kite（pid 3548）。
 - 各扩展 README 明确记录了 ABI v1 单关键字约束与功能简化（JSON：无行号/折叠/逐 token 高亮；旧别名折叠为插件内命令；其余扩展基本保留全部纯逻辑与功能，采样/计时改为 `request_repaint_after` + `Instant`，输入改为 CPUI 原生控件）。
 
+### 2.9 第二轮扩展迁移：回归旧版布局/功能/样式（v0.2.1，主机代码未改）
+
+用户反馈 JSON 编辑器被改得面目全非且没有代码着色，要求所有扩展重新检查、尽量保留原布局/功能/样式。各扩展对照 `git show HEAD~1`（旧 GPUI 源码）与 `D:\Desktop\kite-official\old-shots\*`（旧截图）重做/对齐后重新提交：
+
+| 扩展 | 提交 | 版本 | cargo test | 新 DLL（大小） | 预览 `plugin:` 行 |
+| --- | --- | --- | --- | --- | --- |
+| kite-ext-json | `f6e836e` | 0.2.1 | 43 passed（含 editor.rs 21） | `kite_ext_json.dll` 2,005,504 B | `JSON 编辑器 (json) v0.2.1` |
+| kite-ext-monitor | `0ef8d63` | 0.2.1 | 14 passed | `kite_ext_monitor.dll` 1,999,872 B | `系统监控 (mon) v0.2.1` |
+| kite-ext-codehelper | `c967762` | 0.2.1 | 15 passed | `kite_ext_codehelper.dll` 2,039,808 B | `编码小助手 (timestamp) v0.2.1` |
+| kite-ext-focus | `8ed7525` | 0.2.1 | 12 passed | `kite_ext_focus.dll` 1,882,112 B | `番茄钟 (timer) v0.2.1` |
+| kite-ext-color | `7a7a627` | 0.2.1 | 11 passed | `kite_ext_color.dll` 2,110,976 B | `色彩转换 (color) v0.2.1` |
+| kite-ext-hzero-crypto | `ddbc9c7` | 0.2.0 | 25 passed | `kite_ext_hzero_crypto.dll` 1,895,936 B | `HZERO 数据库加解密 (hzero) v0.2.0` |
+
+- 安装：停止运行中的 Kite → 第一轮 v0.2.0 的 6 个 DLL 备份到 `extensions-backup-v0.2.0-20261221\` → 新 DLL 覆盖 `%APPDATA%\Kite\extensions`。用 `kite-preview`（`KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions`、隔离 `KITE_DATA_DIR`）逐一验证以上 6 行 `plugin:` 输出且无 `plugin error`；重新生成 `docs/screenshots/plugin-{json,monitor,codehelper,focus,color,hzero}.png`、`settings-installed.png` 并肉眼对照旧截图。
+- JSON 编辑器复核：`docs/screenshots/plugin-json.png` 与旧版 `old-shots/json-old-screenshot.png` 布局一致 —— 深色圆角编辑器面板、左侧行号 1–10 与 `⌄` 折叠箭头、Key 蓝（`#9CDCFE`）/String 橙（`#CE9178`）/Number 绿（`#B5CEA8`）/`true` 蓝紫（`#569CD6`）着色、底部 `this` + JS 过滤框 + 8 个图标工具按钮；编辑/折叠/选择/复制/IME/撤销与工具栏通过 43 个测试 + 离屏交互测试验证。
+- 各扩展仓库 `git status --short` 为空、`git grep -i lumen` 为 0；主仓库仍为 `kite_plugin_*` ABI，release 已含 Enter/点击打开扩展结果的修复。重建记录见 `docs/migration-decisions.md` D21。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。
