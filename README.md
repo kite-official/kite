@@ -145,7 +145,7 @@ scripts/isolated_run_test.py 私有桌面冒烟测试（CreateDesktopW + SW_HIDE
 
 **渲染**：`cpui::run_in_background(Options::new("Kite").themes(light, dark).appearance(..).locale(Locale::zh_cn()), app)`；App 只有一个 `LauncherApp`，`update()` 处理消息并操作 `AppControl`，`ui()` 按 `ui.window()` 分别绘制主面板 / 设置 / 分离扩展窗口。无 GPUI、无 D3D11、无着色器、无 WebView。
 
-**扩展 ABI v1 速览**（与 参考实现 一致，沿用 `kite_plugin_*` 符号）：
+**扩展 ABI v1 速览**（沿用 `kite_plugin_*` 符号）：
 
 - 导出：`kite_plugin_abi_version() -> u32`、`kite_plugin_cpui_version() -> FfiStr`、`kite_plugin_manifest() -> *const PluginManifest`、`kite_plugin_create(host) -> *mut c_void`、`kite_plugin_render(inst, ui, query_ptr, query_len) -> u32`（0 ok / 1 panic / 2 invalid）、`kite_plugin_destroy(inst)`。
 - `ABI_VERSION = 1`，`CPUI_VERSION = "0.4.2"`：加载时精确校验 ABI 与 CPUI 版本，不匹配拒绝加载并给出明确错误。
@@ -201,7 +201,7 @@ python tools/package.py `
 
 - `cargo test --workspace`：`kite-core` 21 个既有单测全部保留通过；`kite-launcher` 的 hotkey/market/update 既有单测 + 新增 launcher 纯逻辑单测（分类 Tab 循环与过滤映射、插件关键字前缀规则、星标计数、收藏规则等）；`kite-sdk` 单测 + doctest。
 - `kite-preview`：见上；`docs/screenshots/` 中的图片即由它输出（BMP 原图 + PNG 预览）。
-- `scripts/isolated_run_test.py`（照 参考实现 模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
+- `scripts/isolated_run_test.py`（以 CPUI 示例启动器的私有桌面脚本为模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
   ```powershell
   python scripts/isolated_run_test.py --exe D:\path\to\kite.exe
   ```

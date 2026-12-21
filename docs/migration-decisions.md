@@ -44,7 +44,7 @@
 - 主面板失焦自动隐藏逻辑只作用于 MAIN；设置/分离窗口不受失焦隐藏影响（沿用旧版「设置像分离窗口一样保持打开」的行为）。
 
 **取舍/已知限制**：
-- `PluginHost` 同一时刻只持有一个活跃实例（与 参考实现 参考实现一致）。`Ctrl+D` 时把同一实例交给分离窗口渲染并隐藏主面板；再次用热键唤回主面板会关闭分离窗口并销毁实例（旧 GPUI 版可同时存在两个独立视图）。这是保守方案，避免跨窗口共享 `&mut Ui` 与多实例生命周期的复杂度；`docs/migration-map.md` 的 §8 相应项标「已实现（单实例约束）」。
+- `PluginHost` 同一时刻只持有一个活跃实例（与 CPUI 示例启动器的做法一致）。`Ctrl+D` 时把同一实例交给分离窗口渲染并隐藏主面板；再次用热键唤回主面板会关闭分离窗口并销毁实例（旧 GPUI 版可同时存在两个独立视图）。这是保守方案，避免跨窗口共享 `&mut Ui` 与多实例生命周期的复杂度；`docs/migration-map.md` 的 §8 相应项标「已实现（单实例约束）」。
 - 关闭主窗口（Alt+F4 / `close_requested(MAIN)`）→ `quit_requested` → 下一次 `update` 调用 `app.quit()`（等价旧版关闭窗口退出应用/托盘「退出」）。设置窗口 Esc / 关闭按钮只关设置；分离窗口 Esc / 关闭按钮只关分离窗口并销毁插件。
 
 **回退**：若目标机多窗口出现异常，可把 settings/detached 的 `open_window` 分支改为带 `page` 状态的主窗口页面模式；字段 `settings_tab`、`detached` 已把状态集中在 `LauncherApp`。
@@ -113,7 +113,7 @@
 ## D9. 扩展系统（Kite 插件 ABI v1）与插件生命周期
 
 - `crates/kite-sdk` 重写为 `reference-plugin-sdk` 的等价体（crate 名保留 `kite-sdk`，路径 `kite_sdk`）：`ABI_VERSION = 1`、`CPUI_VERSION = "0.4.2"`、`FfiStr`、`HostApi`、`PluginCtx`、`PluginManifest`、`Plugin` trait、`export_plugin!`、`__private::{create, render, destroy}`（`render` 内 `catch_unwind`，返回 0/1/2）、`kite_plugin_abi_version / cpui_version / manifest / create / render / destroy` 六个导出符号。旧 GPUI SDK 内容整体废弃，`crates/kite-sdk/gpui/` 删除。
-- `crates/kite-launcher/src/plugins.rs` 重写为 参考实现 `PluginHost` 模式并保留 Kite 需求：
+- `crates/kite-launcher/src/plugins.rs` 重写为 `PluginHost` 模式并保留 Kite 需求：
   - 发现顺序：`KITE_PLUGIN_DIR`（设置后**覆盖**发现，测试用）→ `KITE_EXTENSIONS_DIR`（优先扫描的目录）→ `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR`/extensions）→ `<exe>/extensions/*.dll` → `<exe>/kite_ext_*.dll`（仅前缀匹配）。
   - 校验顺序：`kite_plugin_abi_version` 存在 → ABI == 1 → `kite_plugin_cpui_version` == `CPUI_VERSION`（精确）→ `kite_plugin_manifest` 非空且 id/name/keyword 合法、keyword 为无空格 ASCII 且不与其他插件冲突 → `create/render/destroy` 导出齐全。错误收集到 `extension_errors` 展示在「扩展管理」红条。
   - **旧协议识别**：`kite_plugin_abi_version` 缺失但存在 `kite_extension_entry_v1` → 明确错误「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」；两者都没有 → 视为无关 DLL 静默跳过（不误报系统 DLL）。

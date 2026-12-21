@@ -4,7 +4,7 @@
 
 - crate 名称：`kite-sdk`，Rust 路径：`kite_sdk`
 - crate 版本：`0.2.0`（独立发版，不跟随启动器版本；`publish = false`）
-- ABI 版本：`ABI_VERSION = 1`（符号名沿用 参考实现 插件的 `kite_plugin_*`）
+- ABI 版本：`ABI_VERSION = 1`（导出 `kite_plugin_*` 符号）
 - CPUI 版本：`CPUI_VERSION = "0.4.2"`（必须与宿主完全一致）
 
 > **重要：旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行，必须重写并重新编译。**
