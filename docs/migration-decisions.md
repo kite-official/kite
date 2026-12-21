@@ -25,6 +25,8 @@
 | D16 | 版本号 | workspace `0.4.0`；`kite-sdk 0.2.0`；ABI v1 / CPUI 0.4.2 | — |
 | D17 | Phase 6（ABI v2 纯 C 协议） | 不在本轮执行（可选、独立分支） | 文档注明为后续工作 |
 | D18 | 视觉/布局回归旧版 Kite（试运行反馈） | 整窗 155° 海军蓝渐变卡片、旧搜索栏/网格/结果行/Toast/设置页头部与行样式；见下方 D18 | 分类 Tab 与浅色主题为新增，沿用旧视觉语言 |
+| D19 | ABI 命名彻底去第三方项目名（用户要求） | 导出符号改为 `kite_plugin_*`；全仓库清除外部项目名称；见下方 D19 | 中间版本 SDK 编译的 DLL 不兼容（未发布） |
+| D20 | 官方/本地扩展迁移到新 SDK（用户要求） | 6 个扩展仓库重写为 CPUI 立即模式 `Plugin`（v0.2.0），构建并安装到扩展目录；见下方 D20 | 单关键字限制、JSON 编辑器简化（无折叠/行号/逐 token 高亮） |
 
 ---
 
@@ -148,6 +150,36 @@
 - **扩展视图**（旧扩展头部 + `render_body` 扩展分支）：进入插件后顶部替换为旧版扩展标签 chip（图标 + 名称 + keyword + 关闭 ×）+ 右侧 `Esc 返回搜索` + 齿轮；其下是单行参数输入（对应旧 `ExtensionInputElement` 位置），下面是 12 px 内边距的插件绘制区（圆角 8、白 0x0C 描边、`#0D111C` 深色底）。
 - **Theme tokens**（`theme.rs` 重写）：深色 `background #0B0E17 / foreground #F3F5FB / muted_foreground #929BB2 / accent #7C9CFF / success #34D399 / warning #FBBF24 / danger #FB7185`，并提供 `overlay(t, alpha)`（深色=白 alpha，浅色=墨色 alpha）、`tint(hex, alpha)`、`dim(t)`、`card_stops/angle`、`panel_stops`、`toast_bg`、`accent_stops`、`brand_mark`；浅色主题为新增（保持同一套布局与 alpha 语义，白底纸感深蓝 accent `#4F6BED`）。字体/圆角基准 `font_size 13.5 / radius 8`。
 - **确认的取舍**：旧版只有深色主题，新设置项「外观（跟随系统/浅色/深色）」为迁移新增；分类 Tab 为迁移新增；`KITE_INSTANCE_SUFFIX` 等测试能力不可见。设置里的「开机自启」副标题沿用旧版「登录 Windows 后自动在托盘运行 Kite，不弹出窗口」文案；关于副标题改为描述 CPUI 而非 GPUI。
+
+## D19. ABI 命名：`kite_plugin_*`，产品中不出现外部项目名（用户要求）
+
+用户明确要求「这个产品中不要出现 lumen 字样，lumen 只是我做技术验证的一个随意的项目名称」。因此对迁移后的 ABI 做一次纯命名替换（行为不变）：
+
+- `export_plugin!` 生成 `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy`（静态 manifest 变量 `__KITE_PLUGIN_MANIFEST`）；SDK 版本常量保持 `ABI_VERSION = 1`、`CPUI_VERSION = "0.4.2"`。
+- 宿主 `plugins.rs` 只查找并校验 `kite_plugin_*` 符号，错误文案（如「缺少 kite_plugin_cpui_version 导出」「不是有效的 Kite 扩展（缺少 kite_plugin_abi_version 入口符号）」）同步；旧 GPUI 协议识别逻辑（仅导出 `kite_extension_entry_v1`）保持不变，仍给出「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。
+- 清理范围：全部源码、SDK 文档、README、`docs/migration-*.md`、示例扩展（hello/legacy）、`scripts/isolated_run_test.py`；提交 `34242d0`（重命名）+ `e87c7e6`（措辞整理）。验证 `git grep -i lumen` 无任何输出。
+- **兼容性**：迁移过程中从未发布过使用旧中间符号的 DLL；本轮 6 个扩展仓库已按 `kite_plugin_*` 重新构建（v0.2.0）。若有按中间 SDK 编译的 DLL，其导出符号不匹配，宿主会把它视为无关 DLL 静默跳过（不属于旧 GPUI 协议，不会报升级提示）。
+- 设置页扩展管理提示文案改为「扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上」。
+
+## D20. 官方 / 本地扩展迁移到新 SDK（6 个仓库）
+
+用户要求「修复所有扩展兼容新 sdk，之后再本地启动我看看」。除主仓库外，以下独立 git 仓库全部重写为 CPUI 立即模式 `Plugin`（`kite-sdk 0.2`、`cpui = "=0.4.2"`、`export_plugin!`、版本 `0.2.0`），各自已提交（未 push），构建产物已验证：
+
+| 扩展仓库 | 本地路径 | 新提交 | 主关键字 | DLL / 测试 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| kite-ext-json | `D:\Desktop\kite-official\kite-ext-json` | `5c7f89d` | `json` | `kite_ext_json.dll` 1,942,528 B；20 tests | CPUI `textarea` 编辑器 + 实时校验/错误行高亮 + 格式化/去注释/压缩复制/转义复制/转 XML/转 TypeScript/剪贴板导入 + 完整 JS 过滤预览；URL 参数转 JSON 折叠为 `json url a=1&b=2` 或工具栏面板。**简化**：无行号、无代码折叠、无逐 token 语法高亮（CPUI 0.4.2 textarea 仅支持背景高亮），旧别名/独立 `urlparams2json` 命令取消 |
+| kite-ext-monitor | `D:\Desktop\kite-official\kite-ext-monitor` | `5dbe093` | `mon` | `kite_ext_monitor.dll` 2,021,376 B；14 tests | 全功能：CPU/内存/磁盘/网络四卡片 + Top6 进程 + 暂停/继续 + 复制报告；`request_repaint_after(250ms)` + 1s 采样；离屏 ABI 点击测试验证复制报告回调 |
+| kite-ext-codehelper | `D:\Desktop\kite-official\kite-ext-codehelper` | `a4a18ce` | `timestamp` | `kite_ext_codehelper.dll` 2,019,328 B；13 tests | 10 个工具全部保留并集中在标签栏：时间戳、UUID、6 哈希、Base64 编解码、URL 编解码、Unicode、进制、HTML 转义；旧多关键字折叠为插件内命令：`timestamp md5 hello`（首词为旧关键字时切页并预填剩余输入；否则整段作为当前工具输入）；自绘输入改为 CPUI `text_input` |
+| kite-ext-focus | `D:\Desktop\kite-official\kite-ext-focus`（新 clone） | `9b8aa04` | `timer` | `kite_ext_focus.dll` 1,858,560 B；12 tests | 全功能：三阶段 25/5/15、自绘环形进度弧、暂停/继续/重置/下一阶段/再来一轮、轮数、复制进度、阶段完成提示 + 系统提示音；`Instant` 截止时间 + `request_repaint_after(100ms)` |
+| kite-ext-color | `D:\Desktop\kite-official\kite-ext-color`（新 clone） | `f80cfab` | `color` | `kite_ext_color.dll` 2,084,352 B；11 tests | 全功能：实时预览/WCAG 对比度、HEX/RGB/HSL/HSV/CMYK 点击复制、通道 ±8、随机配色、16 色板、新增自定义 HEX/rgb 输入与 `color #ff8800` 查询解析；README 重写为新 SDK 模板指南 |
+| kite-ext-hzero-crypto | `D:\WorkProjects\workspace\repos\kite-ext-hzero-crypto`（用户私有扩展） | `1b62954` | `hzero` | `kite_ext_hzero_crypto.dll` 1,913,856 B；20 tests | 加密/解密、默认/生成密钥、URL-safe、`ENC(...)` 解包、从剪贴板、复制结果、`ui.alert` 错误；保留 `src/hzero.rs` 与 Java `JAVA_VECTORS` 测试；删除 `src/edit.rs`；ID 保持 `io.xausky.kite.hzero-crypto` |
+
+共同变更：
+- `Cargo.toml`：版本 0.2.0、独立 `[workspace]`、`kite-sdk = { path = "../kite/crates/kite-sdk" }`（hzero 仓库用相对路径 `../../../../Desktop/kite-official/kite/crates/kite-sdk`）、`cpui = "=0.4.2"`（Cargo.lock 锁定 0.4.2/对应 render）；README 去除 GPUI/旧工作区说明，改为 CPUI + 新 ABI 的安装/构建/预览说明并如实列出简化项；各扩展 `docs/screenshot.png` 用新版 `kite-preview` 渲染替换（codehelper/hzero 另新增截图）。
+- `.github/workflows/release.yml` 改为自包含 Windows 工作流（checkout 本扩展与 `kite-official/kite@main` 为兄弟目录 → test/build → 打包 DLL zip → 上传 artifact / tag release），不再调用旧 GPUI 的 `build-actions` staging 流程；`kite_ref: main` 需等迁移后的 Kite 主仓 push 后才可运行（当前远端 main 仍是 v0.3.8）。
+- 旧 GPUI 协议的自绘输入/实体/`cx.spawn`/`kite_extension_*` 导出全部删除；剪贴板读取用 `ui.clipboard_text()`，复制/通知用 `ctx.copy_text`/`ctx.notify`，定时刷新用 `ui.request_repaint_after` + `Instant`，所有插件均由 CPUI 立即模式绘制并随宿主主题适配深浅色。
+- **本地安装**：先把 `%APPDATA%\Kite\extensions` 原有 4 个旧 GPUI DLL（codehelper/hzero_crypto/json/monitor）备份到 `D:\Desktop\kite-official\extensions-backup-gpui-20261221\`，再复制 6 个新 DLL（新增 focus、color）到 `%APPDATA%\Kite\extensions`。用新宿主 `kite-preview`（`KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions`、隔离 `KITE_DATA_DIR`）验证：设置→扩展管理 显示 **6 个已启用扩展、0 错误**；`--ext-keyword` 逐一为 `json/mon/timestamp/timer/color/hzero` 均输出对应 `plugin: … v0.2.0` 且无 `plugin error`；六张新预览图在 `docs/screenshots/plugin-{json,monitor,codehelper,focus,color,hzero}.png`。
+- 所有扩展仓库 `git grep -i lumen` 为空；主 Kite 仓库仍保持干净。
 
 ## 其它行为细节（保守沿用旧版）
 

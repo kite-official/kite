@@ -121,6 +121,22 @@ PASSED
 - `extensions/kite-ext-*` 独立仓库未触碰、未提交；`.workbuddy/` 与 `*.miora` 未触碰。
 - 仓库内没有临时 BMP / `target` / 测试数据目录被提交（预览 BMP 与临时数据位于仓库之外；`docs/screenshots` 仅 PNG）。
 
+### 2.8 扩展生态迁移（6 个独立仓库，`kite_plugin_*` ABI v1，v0.2.0）
+
+| 仓库 | 提交 | 关键字 | cargo test | release DLL（大小） | 新宿主预览 |
+| --- | --- | --- | --- | --- | --- |
+| kite-ext-json | `5c7f89d` | `json` | 20 passed | `kite_ext_json.dll` 1,942,528 B | `plugin: JSON 编辑器 (json) v0.2.0` |
+| kite-ext-monitor | `5dbe093` | `mon` | 14 passed | `kite_ext_monitor.dll` 2,021,376 B | `plugin: 系统监控 (mon) v0.2.0` |
+| kite-ext-codehelper | `a4a18ce` | `timestamp` | 13 passed | `kite_ext_codehelper.dll` 2,019,328 B | `plugin: 编码小助手 (timestamp) v0.2.0` |
+| kite-ext-focus | `9b8aa04` | `timer` | 12 passed | `kite_ext_focus.dll` 1,858,560 B | `plugin: 番茄钟 (timer) v0.2.0` |
+| kite-ext-color | `f80cfab` | `color` | 11 passed | `kite_ext_color.dll` 2,084,352 B | `plugin: 色彩转换 (color) v0.2.0` |
+| kite-ext-hzero-crypto | `1b62954` | `hzero` | 20 passed | `kite_ext_hzero_crypto.dll` 1,913,856 B | `plugin: HZERO 数据库加解密 (hzero) v0.2.0` |
+
+- 以上均从各自仓库 `target\release\` 复制到 `%APPDATA%\Kite\extensions`；旧 4 个 GPUI DLL 备份在 `D:\Desktop\kite-official\extensions-backup-gpui-20261221\`。
+- 新宿主（release `kite.exe` / debug `kite-preview.exe`，均为改名后的 `kite_plugin_*` ABI）在 `KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions` 下实测：6 个插件全部加载成功（`--ext-keyword` 逐一预览输出对应 `plugin: … v0.2.0`、无 `plugin error`），设置→扩展管理 显示 6 个已启用扩展、0 错误（`docs/screenshots/settings-installed.png`）；六张新预览图 `docs/screenshots/plugin-*.png` 已肉眼检查。
+- 命名检查：主仓库及各扩展仓库 `git grep -i lumen` 均为空；宿主/SDK 导出符号统一 `kite_plugin_*`；`hello` 示例按新符号重建后仍被宿主正常加载、`legacy` 仍给出旧 GPUI 协议提示。
+- 各扩展 README 明确记录了 ABI v1 单关键字约束与功能简化（JSON：无行号/折叠/逐 token 高亮；旧别名折叠为插件内命令；其余扩展基本保留全部纯逻辑与功能，采样/计时改为 `request_repaint_after` + `Instant`，输入改为 CPUI 原生控件）。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。
