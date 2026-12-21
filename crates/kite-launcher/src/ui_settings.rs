@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use cpui::{Color, CursorIcon, IconName, Key, Style, ToastPosition, Ui};
+use cpui::{Color, CursorIcon, IconName, Key, Rect, Style, ToastPosition, Ui};
 
 use crate::hotkey::Hotkey;
 use crate::launcher::{
@@ -35,40 +35,131 @@ fn win_key_down() -> bool {
     }
 }
 
-fn card_style(t: &cpui::Theme) -> Style {
-    Style::column()
-        .w_fill()
-        .p(12.0)
-        .gap(8.0)
-        .rounded(14.0)
-        .bg(t.surface)
-        .border(1.0, t.border)
-}
-
-fn card_heading(ui: &mut Ui<'_>, icon: IconName, title: &str, subtitle: &str) {
-    let accent = ui.theme().accent;
-    ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-        soft_badge(ui, icon, accent, 26.0);
-        ui.column().w_fill().gap(1.0).children(|ui| {
-            ui.text(title).text_size(13.5).font_semibold();
-            ui.text(subtitle).text_size(11.5).muted();
-        });
+/// Old `section_title`: 11 px semibold dim caption.
+fn section_title(ui: &mut Ui<'_>, title: &str) {
+    let t = ui.theme();
+    ui.container(Style::row().w_fill().pt(4.0).pb(1.0)).children(|ui| {
+        ui.text(title)
+            .text_size(11.0)
+            .font_semibold()
+            .text_color(theme::dim(&t));
     });
 }
 
-fn icon_button(ui: &mut Ui<'_>, icon: IconName, tip: &str) -> bool {
+/// Old compact settings button: 28 px high, radius 6, 12 px medium text.
+fn old_button(ui: &mut Ui<'_>, label: &str, primary: bool, disabled: bool) -> bool {
     let t = ui.theme();
+    let bg = if primary {
+        t.accent
+    } else {
+        theme::overlay(&t, 0x08)
+    };
+    let border = if primary {
+        Color::hex(0).alpha(0.0)
+    } else {
+        theme::overlay(&t, 0x14)
+    };
+    let fg = if primary {
+        Color::hex(0xFFFFFF)
+    } else {
+        t.foreground
+    };
+    let hover_t = t;
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .h(28.0)
+                .px(12.0)
+                .items_center()
+                .justify_center()
+                .rounded(6.0)
+                .border(1.0, border)
+                .bg(bg)
+                .opacity(if disabled { 0.55 } else { 1.0 }),
+        )
+        .hover(move |s| {
+            if primary {
+                s.opacity(0.85)
+            } else {
+                s.bg(theme::overlay(&hover_t, 0x12))
+            }
+        })
+        .children_with_response(|ui| {
+            ui.text(label)
+                .text_size(12.0)
+                .font_medium()
+                .text_color(fg);
+        });
+    if !disabled && resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    !disabled && resp.clicked()
+}
+
+/// Old 38×22 pill switch with a 16 px thumb.
+fn old_switch(ui: &mut Ui<'_>, on: bool, accent: Color) {
+    let t = ui.theme();
+    ui.container(
+        Style::row()
+            .size(38.0, 22.0)
+            .rounded(11.0)
+            .bg(if on {
+                accent
+            } else {
+                theme::overlay(&t, 0x16)
+            }),
+    )
+    .children(|ui| {
+        ui.container(
+            Style::row()
+                .absolute()
+                .top(3.0)
+                .left(if on { 19.0 } else { 3.0 })
+                .size(16.0, 16.0)
+                .rounded(8.0)
+                .bg(Color::hex(0xFFFFFF)),
+        )
+        .children(|_| {});
+    });
+}
+
+/// 28 px window-control button (pin / minimize / close) in the old style.
+fn window_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, active: bool, danger_hover: bool) -> bool {
+    let t = ui.theme();
+    let bg = if active {
+        theme::tint(theme::ACCENT, 0x2E)
+    } else {
+        Color::hex(0).alpha(0.0)
+    };
+    let border = if active {
+        theme::tint(theme::ACCENT, 0x60)
+    } else {
+        Color::hex(0).alpha(0.0)
+    };
+    let hover_t = t;
     let (_, resp) = ui
         .container(
             Style::row()
                 .size(28.0, 28.0)
                 .items_center()
                 .justify_center()
-                .rounded(8.0),
+                .rounded(6.0)
+                .border(1.0, border)
+                .bg(bg),
         )
-        .hover(move |s| s.bg(t.muted))
+        .hover(move |s| {
+            s.bg(if danger_hover {
+                theme::tint(theme::DANGER, 0x30)
+            } else {
+                theme::overlay(&hover_t, 0x12)
+            })
+        })
         .children_with_response(|ui| {
-            ui.icon(icon).size(15.0).text_color(t.muted_foreground);
+            ui.icon(icon).size(14.0).text_color(if active {
+                t.accent
+            } else {
+                t.muted_foreground
+            });
         });
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
@@ -85,7 +176,7 @@ fn error_row(ui: &mut Ui<'_>, message: &str) {
             .p(9.0)
             .gap(8.0)
             .items_center()
-            .rounded(10.0)
+            .rounded(8.0)
             .bg(danger.alpha(0.10))
             .border(1.0, danger.alpha(0.30)),
     )
@@ -122,79 +213,144 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let mut want_refresh = false;
 
     ui.stack().fill().children(|ui| {
-        ui.container(Style::column().fill().p(10.0)).children(|ui| {
+        // 旧版设置页整窗卡片：155° 深海军蓝渐变 + 白 0x16 描边 + 圆角 12。
+        ui.container(Style::column().absolute().inset(0.0)).children(|ui| {
+            let stops = theme::card_stops(&t);
+            ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL).paint(move |p| {
+                let (w, h) = p.size();
+                p.fill_gradient(
+                    cpui::Rect::new(0.0, 0.0, w, h),
+                    12.0,
+                    cpui::GradientShape::Linear(theme::card_angle()),
+                    &stops,
+                );
+            });
+        });
+        ui.container(
+            Style::column()
+                .fill()
+                .rounded(12.0)
+                .border(1.0, theme::overlay(&t, 0x16))
+                .overflow_hidden(),
+        )
+        .children(|ui| {
+            // 旧版设置页头部：标题「设置」+ 标签 chips + 已顶置 + pin/min/close。
             ui.container(
-                Style::column()
-                    .fill()
-                    .rounded(18.0)
-                    .bg(t.background)
-                    .border(1.0, t.border)
-                    .shadow(26.0, 8.0, t.shadow)
-                    .overflow_hidden(),
+                Style::row()
+                    .w_fill()
+                    .h(66.0)
+                    .pt(12.0)
+                    .px(24.0)
+                    .pb(8.0)
+                    .gap(10.0)
+                    .items_center(),
             )
+            .drag_window()
             .children(|ui| {
-                ui.container(
-                    Style::row()
-                        .w_fill()
-                        .h(52.0)
-                        .px(16.0)
-                        .gap(10.0)
-                        .items_center(),
-                )
-                .drag_window()
-                .children(|ui| {
-                    theme::brand_mark(ui, 26.0);
-                    ui.column().gap(1.0).children(|ui| {
-                        ui.text("Kite 设置").text_size(16.0).font_semibold();
-                        ui.text("外观、扩展与关于").text_size(11.0).muted();
-                    });
-                    ui.spacer();
-                    let accent = ui.theme().accent;
-                    pill(ui, &format!("KITE {}", env!("CARGO_PKG_VERSION")), accent);
-                    let pin_icon = if app.settings_pinned {
-                        IconName::Pin
-                    } else {
-                        IconName::PinOff
-                    };
-                    if icon_button(ui, pin_icon, "置顶设置窗口") {
-                        app.toggle_settings_pin(ui);
-                    }
-                    if icon_button(ui, IconName::Close, "关闭设置") {
-                        ui.close_window();
-                    }
-                });
-
-                ui.container(Style::row().w_fill().px(16.0).pb(8.0)).children(|ui| {
-                    let mut tab = app.settings_tab;
-                    ui.segmented(&mut tab).small().w_fill().children(|group| {
-                        for item in SettingsTab::ALL {
-                            let _ = group.item(item, item.label());
-                        }
-                    });
-                    if tab != app.settings_tab {
-                        switch_tab = Some(tab);
-                    }
-                });
-
-                ui.container(Style::column().w_fill().h_fill().px(16.0)).children(|ui| {
-                    ui.scroll().w_fill().h_fill().children(|ui| {
-                        ui.column()
-                            .w_fill()
-                            .gap(10.0)
-                            .pt(2.0)
-                            .pb(12.0)
-                            .children(|ui| match app.settings_tab {
-                                SettingsTab::General => general_tab(app, ui),
-                                SettingsTab::Extensions => extensions_tab(app, ui),
-                                SettingsTab::Market => {
-                                    if market_tab(app, ui) {
-                                        want_refresh = true;
-                                    }
-                                }
+                ui.text("设置").text_size(16.0).font_semibold();
+                ui.container(Style::row().items_center().gap(6.0)).children(|ui| {
+                    for tab in SettingsTab::ALL {
+                        let active = tab == app.settings_tab;
+                        let label = match tab {
+                            SettingsTab::General => "通用".to_string(),
+                            SettingsTab::Extensions => {
+                                format!("扩展管理 {}", app.plugins.len())
+                            }
+                            SettingsTab::Market => "扩展商店".to_string(),
+                        };
+                        let bg = if active {
+                            theme::tint(theme::ACCENT, 0x26)
+                        } else {
+                            theme::overlay(&t, 0x06)
+                        };
+                        let border = if active {
+                            theme::tint(theme::ACCENT, 0x50)
+                        } else {
+                            theme::overlay(&t, 0x0E)
+                        };
+                        let fg = if active {
+                            t.accent
+                        } else {
+                            t.muted_foreground
+                        };
+                        let hover_t = t;
+                        let (_, resp) = ui
+                            .container(
+                                Style::row()
+                                    .h(28.0)
+                                    .px(12.0)
+                                    .items_center()
+                                    .rounded(7.0)
+                                    .border(1.0, border)
+                                    .bg(bg),
+                            )
+                            .hover(move |s| s.bg(theme::overlay(&hover_t, 0x14)))
+                            .children_with_response(|ui| {
+                                ui.text(label)
+                                    .text_size(12.5)
+                                    .font_semibold()
+                                    .text_color(fg);
                             });
+                        if resp.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if resp.clicked() {
+                            switch_tab = Some(tab);
+                        }
+                    }
+                });
+                ui.spacer();
+                if app.settings_pinned {
+                    ui.container(
+                        Style::row()
+                            .h(20.0)
+                            .px(7.0)
+                            .items_center()
+                            .rounded(6.0)
+                            .bg(theme::tint(theme::ACCENT, 0x22)),
+                    )
+                    .children(|ui| {
+                        ui.text("已顶置").text_size(10.0).text_color(t.accent);
                     });
+                }
+                let pin_icon = if app.settings_pinned {
+                    IconName::Pin
+                } else {
+                    IconName::PinOff
+                };
+                if window_button(ui, pin_icon, "置顶设置窗口", app.settings_pinned, false) {
+                    app.toggle_settings_pin(ui);
+                }
+                if window_button(ui, IconName::Minus, "最小化", false, false) {
+                    ui.minimize_window();
+                }
+                if window_button(ui, IconName::Close, "关闭设置", false, true) {
+                    ui.close_window();
+                }
+            });
+
+            // 内容滚动区：px 20 / pb 12 / gap 8，与旧版一致。
+            ui.container(Style::column().w_fill().h_fill()).children(|ui| {
+                ui.scroll().w_fill().h_fill().children(|ui| {
+                    ui.column()
+                        .w_fill()
+                        .px(20.0)
+                        .pb(12.0)
+                        .gap(8.0)
+                        .children(|ui| match app.settings_tab {
+                            SettingsTab::General => general_tab(app, ui),
+                            SettingsTab::Extensions => extensions_tab(app, ui),
+                            SettingsTab::Market => {
+                                if market_tab(app, ui) {
+                                    want_refresh = true;
+                                }
+                            }
+                        });
                 });
             });
+
+            // 旧版底部提示栏：Esc 提示 + 自动保存/通知 + 重启 Kite。
+            settings_footer(app, ui);
         });
 
         ui::status_overlay(app, ui, &t);
@@ -218,6 +374,98 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         app.refresh_market();
     }
     app.settings_scroll_top = false;
+}
+
+/// Old Kite settings footer: Esc hint on the left, auto-save/notice status and
+/// the always-present 重启 Kite button on the right.
+fn settings_footer(app: &mut LauncherApp, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    let mut relaunch = false;
+    ui.container(
+        Style::row()
+            .w_fill()
+            .h(36.0)
+            .px(18.0)
+            .items_center()
+            .justify_between(),
+    )
+    .children(|ui| {
+        ui.container(Style::row().items_center().gap(5.0)).children(|ui| {
+            keycap(ui, "Esc");
+            ui.text(if app.hotkey_recording {
+                "取消录制"
+            } else {
+                "返回搜索"
+            })
+            .text_size(11.0)
+            .text_color(theme::dim(&t));
+        });
+        ui.container(Style::row().items_center().gap(10.0)).children(|ui| {
+            if let Some(notice) = &app.notice {
+                let is_error = notice.contains("失败")
+                    || notice.contains("无法")
+                    || notice.contains("错误")
+                    || notice.contains("取消")
+                    || notice.contains("不支持");
+                let color = if is_error {
+                    Color::hex(theme::WARN)
+                } else {
+                    Color::hex(theme::SUCCESS)
+                };
+                ui.container(Style::row().gap(6.0).items_center()).children(|ui| {
+                    ui.canvas(5.0, 5.0).paint(move |p| {
+                        p.rounded(Rect::new(0.0, 0.0, 5.0, 5.0), 2.5, color);
+                    });
+                    ui.text(notice).text_size(11.5).text_color(color);
+                });
+            } else {
+                ui.text("更改会自动保存")
+                    .text_size(10.5)
+                    .text_color(theme::overlay(&t, 0x26));
+            }
+            let hint = app.restart_hint;
+            let text_color = if hint { t.accent } else { t.muted_foreground };
+            let border = if hint {
+                theme::tint(theme::ACCENT, 0x55)
+            } else {
+                theme::overlay(&t, 0x14)
+            };
+            let bg = if hint {
+                theme::tint(theme::ACCENT, 0x22)
+            } else {
+                theme::overlay(&t, 0x07)
+            };
+            let hover_t = t;
+            let (_, resp) = ui
+                .container(
+                    Style::row()
+                        .h(24.0)
+                        .px(8.0)
+                        .gap(5.0)
+                        .items_center()
+                        .rounded(5.0)
+                        .border(1.0, border)
+                        .bg(bg),
+                )
+                .hover(move |s| s.bg(theme::overlay(&hover_t, 0x18)))
+                .children_with_response(|ui| {
+                    ui.icon(IconName::Refresh).size(11.0).text_color(text_color);
+                    ui.text("重启 Kite").text_size(11.0).text_color(text_color);
+                });
+            if resp.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if resp.clicked() {
+                relaunch = true;
+            }
+        });
+    });
+    if relaunch {
+        match crate::relaunch() {
+            Ok(()) => ui.quit(),
+            Err(error) => app.notice = Some(format!("重启失败：{error}")),
+        }
+    }
 }
 
 fn recording_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
@@ -267,180 +515,325 @@ fn recording_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
 
 fn general_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
+    let accent = t.accent;
 
-    // ── Appearance ─────────────────────────────────────────────────────────
-    ui.container(card_style(&t)).children(|ui| {
-        card_heading(
-            ui,
-            IconName::Palette,
-            "外观",
-            "选择 Kite 的配色方案，修改后立即生效并保存",
-        );
-        let mut pref = app.settings.appearance;
-        ui.segmented(&mut pref).small().w_fill().children(|group| {
-            for p in [ThemePref::System, ThemePref::Light, ThemePref::Dark] {
-                let _ = group.item(p, p.label());
-            }
-        });
-        if pref != app.settings.appearance {
-            app.set_appearance(pref, ui);
+    section_title(ui, "通用");
+
+    // ── 开机自动启动（旧版 58 px 行，整行可点击）──────────────────────────
+    {
+        let hover_t = t;
+        let (_, row) = ui
+            .container(
+                Style::row()
+                    .w_fill()
+                    .h(58.0)
+                    .px(12.0)
+                    .gap(12.0)
+                    .items_center()
+                    .rounded(8.0)
+                    .bg(theme::overlay(&t, 0x05))
+                    .border(1.0, theme::overlay(&t, 0x0C)),
+            )
+            .hover(move |s| s.bg(theme::overlay(&hover_t, 0x09)))
+            .children_with_response(|ui| {
+                ui::icon_tile(ui, "icons/power.svg", theme::WARN, 34.0);
+                ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.text("开机自动启动").text_size(13.5).font_semibold();
+                    ui.text("登录 Windows 后自动在托盘运行 Kite，不弹出窗口")
+                        .text_size(11.5)
+                        .muted();
+                });
+                old_switch(ui, app.settings.autostart, Color::hex(theme::WARN));
+            });
+        if row.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
         }
-    });
+        if row.clicked() {
+            app.toggle_autostart();
+        }
+    }
 
-    // ── Global hotkey ──────────────────────────────────────────────────────
-    ui.container(card_style(&t)).children(|ui| {
-        card_heading(
-            ui,
-            IconName::Keyboard,
-            "全局快捷键",
-            "按下组合键即可随时唤起或隐藏 Kite；录制时按 Esc 取消",
-        );
-        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-            let parts = Hotkey::parse(&app.settings.hotkey)
-                .map(|h| h.display_parts())
-                .unwrap_or_default();
-            for (i, part) in parts.iter().enumerate() {
-                if i > 0 {
-                    ui.text("+").text_size(10.0).muted();
-                }
-                keycap(ui, part);
-            }
-            ui.spacer();
-            if app.hotkey_recording {
-                pill(ui, "正在录制…", Color::hex(theme::WARN));
-                if ui.button("取消 (Esc)").small().ghost().clicked() {
+    // ── 全局呼出热键（旧版 58 px 行：kbd chips + 修改/取消 + 已注册状态）──
+    {
+        let recording = app.hotkey_recording;
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(58.0)
+                .px(12.0)
+                .gap(12.0)
+                .items_center()
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x05))
+                .border(1.0, theme::overlay(&t, 0x0C)),
+        )
+        .children(|ui| {
+            ui::icon_tile(ui, "icons/keyboard.svg", theme::ACCENT_CYAN, 34.0);
+            ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.text("全局呼出热键").text_size(13.5).font_semibold();
+                ui.text(if recording {
+                    "请按下新的快捷键（Esc 取消）"
+                } else {
+                    "在任意应用中呼出或隐藏 Kite"
+                })
+                .text_size(11.5)
+                .muted();
+            });
+            if recording {
+                ui.container(
+                    Style::row()
+                        .h(24.0)
+                        .px(8.0)
+                        .items_center()
+                        .rounded(5.0)
+                        .bg(theme::tint(theme::ACCENT, 0x22))
+                        .border(1.0, theme::tint(theme::ACCENT, 0x55)),
+                )
+                .children(|ui| {
+                    ui.text("请按下新快捷键…")
+                        .text_size(11.0)
+                        .text_color(Color::hex(theme::ACCENT_CYAN));
+                });
+                if old_button(ui, "取消", false, false) {
                     app.abort_hotkey_record();
                 }
-            } else if ui
-                .button("录制新热键")
-                .small()
-                .outline()
-                .icon(IconName::Keyboard)
-                .clicked()
-            {
-                app.begin_hotkey_record();
+            } else {
+                let parts = Hotkey::parse(&app.settings.hotkey)
+                    .map(|h| h.display_parts())
+                    .unwrap_or_default();
+                ui.container(Style::row().gap(4.0).items_center()).children(|ui| {
+                    for part in &parts {
+                        keycap(ui, part);
+                    }
+                });
+                if old_button(ui, "修改", false, false) {
+                    app.begin_hotkey_record();
+                }
+            }
+            if recording {
+                ui.text("录制中…")
+                    .text_size(11.0)
+                    .text_color(Color::hex(theme::ACCENT_CYAN));
+            } else if let Some(error) = &app.hotkey_error {
+                ui.text(format!("注册失败：{error}"))
+                    .text_size(11.0)
+                    .text_color(Color::hex(theme::WARN));
+            } else {
+                ui.text("已注册")
+                    .text_size(11.0)
+                    .text_color(Color::hex(theme::SUCCESS));
             }
         });
-        if let Some(error) = &app.hotkey_error {
-            error_row(ui, &format!("热键注册失败：{error}"));
+        if let Some(error) = app.tray_error.clone() {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .px(12.0)
+                    .py(9.0)
+                    .gap(8.0)
+                    .items_center()
+                    .rounded(8.0)
+                    .bg(theme::tint(theme::WARN, 0x14))
+                    .border(1.0, theme::tint(theme::WARN, 0x40)),
+            )
+            .children(|ui| {
+                ui.text(format!("托盘图标不可用：{error}"))
+                    .text_size(11.5)
+                    .text_color(Color::hex(theme::WARN));
+            });
         }
-    });
+    }
 
-    // ── Autostart ──────────────────────────────────────────────────────────
-    ui.container(card_style(&t)).children(|ui| {
-        ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-            let accent = ui.theme().accent;
-            soft_badge(ui, IconName::Zap, accent, 26.0);
-            ui.column().w_fill().gap(1.0).children(|ui| {
-                ui.text("开机自启").text_size(13.5).font_semibold();
-                ui.text("登录 Windows 后以 --hidden 静默启动，驻留托盘")
+    // ── 外观（新增深浅主题；沿用旧版设置标签 chips 的视觉）────────────────
+    section_title(ui, "外观");
+    {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(58.0)
+                .px(12.0)
+                .gap(12.0)
+                .items_center()
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x05))
+                .border(1.0, theme::overlay(&t, 0x0C)),
+        )
+        .children(|ui| {
+            ui::icon_tile(ui, "icons/palette.svg", theme::ACCENT, 34.0);
+            ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.text("外观").text_size(13.5).font_semibold();
+                ui.text("选择 Kite 的配色方案，修改后立即生效并保存")
                     .text_size(11.5)
                     .muted();
             });
-            let mut on = app.settings.autostart;
-            if ui.switch(&mut on, "").changed() {
-                app.toggle_autostart();
+            let mut chosen: Option<ThemePref> = None;
+            for pref in [ThemePref::System, ThemePref::Light, ThemePref::Dark] {
+                let active = app.settings.appearance == pref;
+                let bg = if active {
+                    theme::tint(theme::ACCENT, 0x26)
+                } else {
+                    theme::overlay(&t, 0x06)
+                };
+                let border = if active {
+                    theme::tint(theme::ACCENT, 0x50)
+                } else {
+                    theme::overlay(&t, 0x0E)
+                };
+                let fg = if active { t.accent } else { t.muted_foreground };
+                let hover_t = t;
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(28.0)
+                            .px(12.0)
+                            .items_center()
+                            .rounded(7.0)
+                            .border(1.0, border)
+                            .bg(bg),
+                    )
+                    .hover(move |s| s.bg(theme::overlay(&hover_t, 0x14)))
+                    .children_with_response(|ui| {
+                        ui.text(pref.label())
+                            .text_size(12.5)
+                            .font_semibold()
+                            .text_color(fg);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    chosen = Some(pref);
+                }
+            }
+            if let Some(pref) = chosen {
+                app.set_appearance(pref, ui);
             }
         });
-    });
+    }
 
-    // ── About & update ─────────────────────────────────────────────────────
-    ui.container(card_style(&t)).children(|ui| {
-        card_heading(ui, IconName::Info, "关于与更新", "纯 CPU 软件渲染 · 无 WebView · 无 GPU 依赖");
-        ui.text(format!(
-            "Kite {} · CPUI {} · 扩展协议 ABI v1",
-            env!("CARGO_PKG_VERSION"),
-            kite_sdk::CPUI_VERSION
-        ))
-        .text_size(12.0)
-        .font_medium();
+    // ── 关于 & 更新（旧版 about_row：渐变 kite 图标 + 标题/版本/状态/说明 + 按钮）──
+    section_title(ui, "关于");
+    {
+        let version = env!("CARGO_PKG_VERSION");
+        let available = app.update.available.clone();
+        let status_color = if app.update.installing {
+            Color::hex(theme::ACCENT_CYAN)
+        } else if available.is_some() {
+            accent
+        } else if app.update.error.is_some() {
+            Color::hex(theme::WARN)
+        } else if app.update.checked {
+            Color::hex(theme::SUCCESS)
+        } else {
+            t.muted_foreground
+        };
+        let status_text = if app.update.installing {
+            "安装程序已启动，Kite 即将重启…".to_string()
+        } else if let Some(info) = &available {
+            if app.update.downloading {
+                format!(
+                    "正在下载 {}（{:.1} MB）…",
+                    info.asset_name,
+                    info.asset_size as f64 / 1_048_576.0
+                )
+            } else {
+                format!("发现新版本 {}（当前 v{version}）", info.tag)
+            }
+        } else if app.update.checking {
+            "正在检查更新…".to_string()
+        } else if let Some(error) = &app.update.error {
+            format!("检查失败：{error}")
+        } else if app.update.checked {
+            "已是最新版本".to_string()
+        } else {
+            "启动时自动检查更新".to_string()
+        };
         let pages = kite_core::settings_data::settings_pages().len();
-        ui.text(format!(
-            "已索引 {} 个应用 · {} 个设置页 · {} 个扩展",
-            app.app_count,
-            pages,
-            app.plugins.len()
-        ))
-        .text_size(11.5)
-        .muted();
-        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-            if app.update.checking {
-                ui.text("正在检查更新…").text_size(12.0).muted();
-            } else if let Some(info) = app.update.available.clone() {
-                ui.icon(IconName::Sparkle)
-                    .size(13.0)
-                    .text_color(t.accent);
+        let mut do_check = false;
+        let mut do_install = false;
+        ui.container(
+            Style::row()
+                .w_fill()
+                .p(12.0)
+                .gap(12.0)
+                .items_center()
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x05))
+                .border(1.0, theme::overlay(&t, 0x0C)),
+        )
+        .children(|ui| {
+            theme::brand_mark(ui, 34.0);
+            ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.container(Style::row().items_center().gap(8.0)).children(|ui| {
+                    ui.text("Kite").text_size(13.5).font_semibold();
+                    ui.text(format!(
+                        "v{version} · CPUI {} · 扩展协议 ABI v1",
+                        kite_sdk::CPUI_VERSION
+                    ))
+                    .text_size(11.0)
+                    .text_color(theme::dim(&t));
+                });
+                ui.text(&status_text).text_size(11.5).text_color(status_color);
                 ui.text(format!(
-                    "发现新版本 {}（当前 {}）",
-                    info.version,
-                    env!("CARGO_PKG_VERSION")
+                    "Rust · CPUI · 纯 CPU 渲染，无 WebView · 已索引 {} 个应用 · {} 个设置页 · {} 个扩展",
+                    app.app_count,
+                    pages,
+                    app.plugins.len()
                 ))
-                .text_size(12.0)
-                .font_medium();
-            } else if let Some(error) = &app.update.error {
-                ui.text(format!("检查更新失败：{error}"))
-                    .text_size(11.5)
-                    .text_color(t.danger);
-            } else if app.update.checked {
-                ui.icon(IconName::Success)
-                    .size(13.0)
-                    .text_color(t.success);
-                ui.text("已是最新版本").text_size(12.0).muted();
-            }
-            ui.spacer();
-            if app.update.available.is_some() {
-                if app.update.downloading || app.update.installing {
-                    ui.text("正在下载安装程序…").text_size(11.5).muted();
-                } else if ui.button("下载并安装").small().primary().clicked() {
-                    app.install_update();
+                .text_size(11.5)
+                .muted()
+                .truncate()
+                .w_fill();
+                ui.text(format!(
+                    "设置保存于 {}",
+                    kite_core::usage::config_dir().join("settings.json").display()
+                ))
+                .text_size(11.0)
+                .text_color(theme::dim(&t))
+                .truncate()
+                .w_fill();
+            });
+            match &available {
+                Some(info) if !app.update.downloading && !app.update.installing => {
+                    if old_button(ui, &format!("下载并安装 v{}", info.version), true, false) {
+                        do_install = true;
+                    }
                 }
-            }
-            let busy = app.update.checking || app.update.downloading || app.update.installing;
-            if ui
-                .button("检查更新")
-                .small()
-                .outline()
-                .disabled(busy)
-                .clicked()
-            {
-                app.check_for_updates();
+                Some(_) => {
+                    old_button(
+                        ui,
+                        if app.update.downloading {
+                            "下载中…"
+                        } else {
+                            "安装中…"
+                        },
+                        true,
+                        true,
+                    );
+                }
+                None => {
+                    if old_button(
+                        ui,
+                        if app.update.checking {
+                            "检查中…"
+                        } else {
+                            "检查更新"
+                        },
+                        false,
+                        app.update.checking,
+                    ) {
+                        do_check = true;
+                    }
+                }
             }
         });
-    });
-
-    // ── Footer actions ─────────────────────────────────────────────────────
-    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-        let muted = ui.theme().muted_foreground;
-        ui.icon(IconName::Folder).size(13.0).text_color(muted);
-        ui.text(format!("数据目录：{}", kite_core::usage::config_dir().display()))
-            .text_size(11.0)
-            .muted()
-            .truncate()
-            .w_fill();
-        if app.restart_hint {
-            if ui
-                .button("重启 Kite")
-                .small()
-                .primary()
-                .icon(IconName::Refresh)
-                .clicked()
-            {
-                match crate::relaunch() {
-                    Ok(()) => ui.quit(),
-                    Err(error) => app.notice = Some(format!("重启失败：{error}")),
-                }
-            }
+        if do_install {
+            app.install_update();
         }
-        if ui
-            .button("退出 Kite")
-            .small()
-            .danger()
-            .icon(IconName::Power)
-            .clicked()
-        {
-            ui.quit();
+        if do_check {
+            app.check_for_updates();
         }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -456,9 +849,9 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             .px(10.0)
             .gap(8.0)
             .items_center()
-            .rounded(10.0)
-            .bg(t.surface)
-            .border(1.0, t.border),
+            .rounded(8.0)
+            .bg(theme::overlay(&t, 0x05))
+            .border(1.0, theme::overlay(&t, 0x0C)),
     )
     .children(|ui| {
         ui.icon(IconName::Search)
@@ -520,9 +913,9 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                 .py(10.0)
                 .gap(10.0)
                 .items_center()
-                .rounded(12.0)
-                .bg(t.surface)
-                .border(1.0, t.border),
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x05))
+                .border(1.0, theme::overlay(&t, 0x0C)),
         )
         .children(|ui| {
             ui::icon_tile(ui, "", 0x7C9CFF, 34.0);
@@ -606,9 +999,9 @@ fn market_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) -> bool {
             .px(10.0)
             .gap(8.0)
             .items_center()
-            .rounded(10.0)
-            .bg(t.surface)
-            .border(1.0, t.border),
+            .rounded(8.0)
+            .bg(theme::overlay(&t, 0x05))
+            .border(1.0, theme::overlay(&t, 0x0C)),
     )
     .children(|ui| {
         ui.icon(IconName::Search)
@@ -667,7 +1060,7 @@ fn market_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) -> bool {
                 .p(10.0)
                 .gap(8.0)
                 .items_center()
-                .rounded(10.0)
+                .rounded(8.0)
                 .bg(danger.alpha(0.10))
                 .border(1.0, danger.alpha(0.30)),
         )
@@ -705,9 +1098,9 @@ fn market_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) -> bool {
                 .py(10.0)
                 .gap(10.0)
                 .items_center()
-                .rounded(12.0)
-                .bg(t.surface)
-                .border(1.0, t.border),
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x05))
+                .border(1.0, theme::overlay(&t, 0x0C)),
         )
         .children(|ui| {
             ui.column().w_fill().gap(3.0).children(|ui| {
@@ -830,100 +1223,124 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let mut query_changed = false;
 
     ui.stack().fill().children(|ui| {
-        ui.container(Style::column().fill().p(8.0)).children(|ui| {
+        // 与主面板一致的旧版整窗渐变卡片（155°，圆角 12）。
+        ui.container(Style::column().absolute().inset(0.0)).children(|ui| {
+            let stops = theme::card_stops(&t);
+            ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL).paint(move |p| {
+                let (w, h) = p.size();
+                p.fill_gradient(
+                    cpui::Rect::new(0.0, 0.0, w, h),
+                    12.0,
+                    cpui::GradientShape::Linear(theme::card_angle()),
+                    &stops,
+                );
+            });
+        });
+        ui.container(
+            Style::column()
+                .fill()
+                .rounded(12.0)
+                .border(1.0, theme::overlay(&t, 0x16))
+                .overflow_hidden(),
+        )
+        .children(|ui| {
+            // Custom title bar: drag to move, pin (always on top), minimize
+            // and close. The taskbar shows this window.
             ui.container(
-                Style::column()
-                    .fill()
-                    .rounded(16.0)
-                    .bg(t.background)
-                    .border(1.0, t.border)
-                    .shadow(24.0, 8.0, t.shadow)
-                    .overflow_hidden(),
+                Style::row()
+                    .w_fill()
+                    .h(52.0)
+                    .px(16.0)
+                    .gap(8.0)
+                    .items_center(),
+            )
+            .drag_window()
+            .children(|ui| {
+                theme::brand_mark(ui, 24.0);
+                ui.text(&name).text_size(14.0).font_semibold();
+                ui.text(&keyword)
+                    .text_size(11.5)
+                    .text_color(theme::dim(&t));
+                ui.spacer();
+                if app.detached_pinned {
+                    ui.container(
+                        Style::row()
+                            .h(20.0)
+                            .px(7.0)
+                            .items_center()
+                            .rounded(6.0)
+                            .bg(theme::tint(theme::ACCENT, 0x22)),
+                    )
+                    .children(|ui| {
+                        ui.text("已顶置").text_size(10.0).text_color(t.accent);
+                    });
+                }
+                let pin_icon = if app.detached_pinned {
+                    IconName::Pin
+                } else {
+                    IconName::PinOff
+                };
+                if window_button(ui, pin_icon, "窗口置顶", app.detached_pinned, false) {
+                    app.detached_pinned = !app.detached_pinned;
+                    ui.set_always_on_top(app.detached_pinned);
+                }
+                if window_button(ui, IconName::Minus, "最小化", false, false) {
+                    ui.minimize_window();
+                }
+                if window_button(ui, IconName::Close, "关闭（销毁扩展）", false, true) {
+                    ui.close_window();
+                }
+            });
+
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .h(38.0)
+                    .px(16.0)
+                    .gap(8.0)
+                    .items_center(),
             )
             .children(|ui| {
-                // Custom title bar: drag to move, pin (always on top),
-                // minimize and close. The taskbar shows this window.
-                ui.container(
-                    Style::row()
-                        .w_fill()
-                        .h(46.0)
-                        .px(14.0)
-                        .gap(8.0)
-                        .items_center(),
-                )
-                .drag_window()
-                .children(|ui| {
-                    theme::brand_mark(ui, 22.0);
-                    ui.text(&name).text_size(14.0).font_semibold();
-                    keycap(ui, &keyword);
-                    ui.spacer();
-                    let pin_icon = if app.detached_pinned {
-                        IconName::Pin
-                    } else {
-                        IconName::PinOff
-                    };
-                    if icon_button(ui, pin_icon, "窗口置顶") {
-                        app.detached_pinned = !app.detached_pinned;
-                        ui.set_always_on_top(app.detached_pinned);
-                    }
-                    if icon_button(ui, IconName::Minus, "最小化") {
-                        ui.minimize_window();
-                    }
-                    if icon_button(ui, IconName::Close, "关闭（销毁扩展）") {
-                        ui.close_window();
-                    }
-                });
+                ui.icon(IconName::Search)
+                    .size(14.0)
+                    .text_color(theme::dim(&t));
+                let input = ui
+                    .text_input(&mut query)
+                    .placeholder("输入参数（扩展查询）…")
+                    .unframed()
+                    .w_fill();
+                let response = input.response();
+                if response.changed() {
+                    query_changed = true;
+                }
+            });
 
-                ui.container(
-                    Style::row()
-                        .w_fill()
-                        .h(40.0)
-                        .px(16.0)
-                        .gap(8.0)
-                        .items_center(),
-                )
-                .children(|ui| {
-                    ui.icon(IconName::Search)
-                        .size(14.0)
-                        .text_color(t.muted_foreground);
-                    let input = ui
-                        .text_input(&mut query)
-                        .placeholder("输入参数（扩展查询）…")
-                        .unframed()
-                        .w_fill();
-                    let response = input.response();
-                    if response.changed() {
-                        query_changed = true;
-                    }
-                });
-
-                let mut ok = true;
+            let mut ok = true;
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .h_fill()
+                    .px(12.0)
+                    .pb(10.0),
+            )
+            .children(|ui| {
                 ui.container(
                     Style::column()
                         .w_fill()
                         .h_fill()
-                        .px(14.0)
-                        .pb(12.0),
+                        .p(12.0)
+                        .rounded(8.0)
+                        .bg(theme::panel_fill(&t))
+                        .border(1.0, theme::overlay(&t, 0x0C))
+                        .overflow_hidden(),
                 )
                 .children(|ui| {
-                    ui.container(
-                        Style::column()
-                            .w_fill()
-                            .h_fill()
-                            .p(12.0)
-                            .rounded(12.0)
-                            .bg(t.surface)
-                            .border(1.0, t.border)
-                            .overflow_hidden(),
-                    )
-                    .children(|ui| {
-                        ok = app.render_plugin_frame(ui, &keyword, &query);
-                    });
+                    ok = app.render_plugin_frame(ui, &keyword, &query);
                 });
-                if !ok {
-                    ui::plugin_error_page(app, ui);
-                }
             });
+            if !ok {
+                ui::plugin_error_page(app, ui);
+            }
         });
         ui::status_overlay(app, ui, &t);
     });

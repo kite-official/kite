@@ -367,6 +367,13 @@ pub struct LauncherApp {
     pub scroll_to_cursor: bool,
     /// Set when the list should jump back to the top on the next frame.
     pub scroll_to_top: bool,
+    /// Diagnostics from the last home-grid frame: `(scroll offset, max offset)`
+    /// in logical pixels. Used by the offscreen scroll/infinite-scroll tests.
+    pub home_scroll: Option<(f32, f32)>,
+    /// Scroll metrics at which the infinite scroll last loaded a page. The
+    /// metrics lag one layout behind a page append, so this prevents loading
+    /// several pages in a row from the same stale bottom position.
+    pub home_autoload_mark: Option<(f32, f32)>,
 
     // --- Session / overlay state ---
     pub need_focus: bool,
@@ -498,6 +505,8 @@ impl LauncherApp {
             grid_cols: 6,
             scroll_to_cursor: false,
             scroll_to_top: false,
+            home_scroll: None,
+            home_autoload_mark: None,
             need_focus: start_visible,
             need_reposition: false,
             reset_session: false,
@@ -789,6 +798,10 @@ impl LauncherApp {
             .collect();
         self.home_total = ordered.len();
         self.results = ordered.into_iter().take(self.home_limit).collect();
+        if self.home_limit <= HOME_PAGE_SIZE {
+            // Back at the first page (new query/tab/session): forget the mark.
+            self.home_autoload_mark = None;
+        }
         if self.cursor >= self.results.len() {
             self.cursor = self.results.len().saturating_sub(1);
         }

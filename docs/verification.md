@@ -17,11 +17,17 @@
 ```
 $ cargo test --workspace
 kite-core       21 passed; 0 failed
-kite-launcher   25 passed; 0 failed; 1 ignored   (旧 15 + 新增 10 个纯逻辑单测)
+kite-launcher   26 passed; 0 failed; 1 ignored   (旧 15 + 新增 11 个纯逻辑单测)
+kite-launcher tests/home_scroll.rs   1 passed; 0 failed   (离屏滚动 / 无限滚动回归)
 kite-sdk         4 passed; 0 failed
 doc-tests        1 passed; 0 failed; 1 ignored
 0 warning
 ```
+
+> v0.4.0 试运行后的补充（提交 "v0.4.0 polish: restore old Kite layout/style; fix home grid keyboard scroll and automatic infinite scroll"）：
+> `tests/home_scroll.rs` 用 CPUI `Offscreen` + `ctx.input.push_key(Key::Down)` / `ctx.input.scroll` 注入输入，使用 130 个合成条目构造首页网格并断言：
+> ① 起始 offset=0 且 `max_offset > 0`；② 连按 7 次 Down（6 列 → cursor 42，第一页最后一行）后 `app.home_scroll.offset > 0`（选中格被 `scroll_into_view` 滚入视野），且触底自动把结果从 48 条扩到 96 条（恰一页，`home_autoload_mark` 防陈旧指标连跳）；③ 滚轮向底部滚动同样自动加载下一页。测试全程离屏，不开窗口、不注入全局输入。
+> 截图已按恢复后的旧版 Kite 视觉重新生成（`docs/screenshots/` 全部 20 张）。
 
 `kite-core` 单测数量与基线持平（21，未删改任何断言）；launcher 的 hotkey / market / update 既有测试保留；新增测试覆盖：
 
@@ -79,7 +85,7 @@ kite 0.4.0 · cpui 0.4.2 · plugin-abi 1
 | `plugin-panic-error.png` | `--ext-keyword hello --query "hello panic" --frames 2`（输出 `plugin error: 扩展「Hello 示例」发生内部错误（已安全拦截）`，宿主未崩溃） |
 | `plugin-legacy-error.png` | `KITE_PLUGIN_DIR` = legacy DLL 目录，`--settings --settings-tab installed` → 红条「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」 |
 | `empty.png` | `--query zzzz没有这个应用` |
-| `results-selected8.png` | `--query e --selected 7`（`scroll_into_view` 生效，显示「已选 8/80」） |
+| `results-selected8.png` | `--query e --selected 7`（`scroll_into_view` 生效，滚动到第 8 行） |
 
 肉眼检查记录：默认空查询网格仅图标 + 名称（深浅色均正常）；中文 / 英文 / 拼音首字母 / 多词结果列表、分类标签高亮、计算器 `= 86` 置顶；设置页三个分区 / 浅色主题、已安装扩展行（启用/禁用/卸载按钮）、商店初始态；hello 扩展页（标题/计数按钮/复制/打开文档/关闭扩展）；panic 隔离错误页；旧协议 DLL 错误红条 + 右下角提示；无结果空态；选中第 8 行滚动。
 

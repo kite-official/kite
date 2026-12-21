@@ -1,8 +1,9 @@
-//! Kite's visual tokens for CPUI: a cool periwinkle → cyan accent over a deep
-//! navy surface (dark) and a soft paper surface (light).
+//! Kite's visual tokens for CPUI, kept as close as possible to the GPUI-era
+//! Kite design: a dark cool-toned navy surface with a periwinkle → cyan accent
+//! gradient, plus a light variant for the new light/dark appearance setting.
 //!
-//! The palette field names follow `cpui::Theme`; the `*_color` helpers are the
-//! semantic colours used by the launcher UI (selection, keycaps, calc accent …).
+//! The `overlay` / `tint` helpers mirror the old `theme::white(alpha)` /
+//! `theme::tint(hex, alpha)` vocabulary so layout code reads the same way.
 
 use cpui::{Color, ColorStop, GradientShape, IconName, Rect, Theme, Ui};
 
@@ -24,58 +25,90 @@ pub fn accent(theme: &Theme) -> Color {
 /// The light/dark theme pair handed to CPUI's `Options::themes`.
 pub fn themes() -> (Theme, Theme) {
     let light = Theme {
-        background: Color::hex(0xF7F8FC),
-        foreground: Color::hex(0x1B2030),
+        background: Color::hex(0xF4F6FB),
+        foreground: Color::hex(0x1B2130),
         surface: Color::hex(0xFFFFFF),
         muted: Color::hex(0xEDF0F8),
         muted_foreground: Color::hex(0x69748F),
-        border: Color::hex(0xE0E5F0),
-        border_strong: Color::hex(0xC6CEE0),
+        border: Color::hex(0xDCE2EE),
+        border_strong: Color::hex(0xC0C9DC),
         secondary: Color::hex(0xEEF2FB),
-        secondary_foreground: Color::hex(0x1B2030),
-        shadow: Color::hex(0x1B2440).alpha(0.20),
+        secondary_foreground: Color::hex(0x1B2130),
+        danger: Color::hex(0xE5484D),
+        success: Color::hex(0x18A078),
+        warning: Color::hex(0xD9820B),
+        shadow: Color::hex(0x1B2440).alpha(0.18),
         ..Theme::light()
             .with_accent(Color::hex(ACCENT_LIGHT))
             .with_font_size(13.5)
-            .with_radius(10.0)
+            .with_radius(8.0)
     };
 
     let dark = Theme {
-        background: Color::hex(0x0E1320),
+        // 旧版 Kite：深海军蓝表面（卡片使用 card_stops 的 155° 渐变）
+        background: Color::hex(0x0B0E17),
         foreground: Color::hex(0xF3F5FB),
-        surface: Color::hex(0x151C2C),
-        muted: Color::hex(0x1C2438),
+        surface: Color::hex(0x121827),
+        muted: Color::hex(0x1A2133),
         muted_foreground: Color::hex(0x929BB2),
-        border: Color::hex(0x232D44),
-        border_strong: Color::hex(0x34415F),
-        secondary: Color::hex(0x1A2234),
+        border: Color::hex(0x232C42),
+        border_strong: Color::hex(0x34405C),
+        secondary: Color::hex(0x161D2D),
         secondary_foreground: Color::hex(0xE8ECF7),
+        danger: Color::hex(DANGER),
+        success: Color::hex(SUCCESS),
+        warning: Color::hex(WARN),
         shadow: Color::hex(0x000000).alpha(0.55),
         ..Theme::dark()
             .with_accent(Color::hex(ACCENT))
             .with_font_size(13.5)
-            .with_radius(10.0)
+            .with_radius(8.0)
     };
 
     (light, dark)
 }
 
-/// Background of the selected result row.
-pub fn selected_bg(theme: &Theme) -> Color {
-    theme.accent.alpha(if theme.is_dark() { 0.16 } else { 0.11 })
-}
-
-pub fn selected_border(theme: &Theme) -> Color {
-    theme.accent.alpha(if theme.is_dark() { 0.50 } else { 0.38 })
-}
-
-/// Neutral chip / keycap background.
-pub fn keycap_bg(theme: &Theme) -> Color {
+/// Old `theme::white(alpha)` equivalent: a translucent white overlay on the
+/// dark theme and a translucent ink overlay on the light theme.
+pub fn overlay(theme: &Theme, alpha: u8) -> Color {
     if theme.is_dark() {
-        Color::hex(0x1D2639)
+        Color::hex(0xFFFFFF).alpha(alpha as f32 / 255.0)
     } else {
-        Color::hex(0xFFFFFF)
+        Color::hex(0x1B2440).alpha((alpha as f32 / 255.0) * 0.9)
     }
+}
+
+/// Old `theme::tint(hex, alpha)` equivalent (alpha is 0..=255).
+pub fn tint(hex: u32, alpha: u8) -> Color {
+    Color::hex(hex).alpha(alpha as f32 / 255.0)
+}
+
+/// Old `theme::text_dim()`: dimmer tertiary text (section captions, hints).
+pub fn dim(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x626B82)
+    } else {
+        Color::hex(0x8A93AA)
+    }
+}
+
+/// Background of the selected result row / home cell.
+pub fn selected_bg(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x252D49)
+    } else {
+        theme.accent.alpha(0.12)
+    }
+}
+
+/// Old `tint(ACCENT, 0x50)` border around the selected row / cell.
+pub fn selected_border(theme: &Theme) -> Color {
+    theme.accent.alpha(0x50 as f32 / 255.0)
+}
+
+/// Neutral chip / keycap background (old `white(0x0A)`).
+pub fn keycap_bg(theme: &Theme) -> Color {
+    overlay(theme, 0x0A)
 }
 
 /// Background of an icon tile / card.
@@ -87,18 +120,69 @@ pub fn tile_bg(theme: &Theme) -> Color {
     }
 }
 
-/// Accent gradient used for logos and primary actions.
+/// Accent gradient used for logos and primary actions (旧版 8B7CFF → 22D3EE).
 pub fn accent_stops() -> [ColorStop; 3] {
     [
         ColorStop::new(Color::hex(0x8B7CFF), 0.0),
-        ColorStop::new(Color::hex(0x6E9BFF), 0.5),
+        ColorStop::new(Color::hex(0x6E9BFF), 0.55),
         ColorStop::new(Color::hex(0x22D3EE), 1.0),
     ]
 }
 
-/// Card background: deep navy fading to near-black, slightly angled.
+/// Old `theme::card_background()`: 155° linear gradient of the launcher card.
+pub fn card_stops(theme: &Theme) -> [ColorStop; 2] {
+    if theme.is_dark() {
+        [
+            ColorStop::new(Color::hex(0x1B2135), 0.0),
+            ColorStop::new(Color::hex(0x0B0E17), 1.0),
+        ]
+    } else {
+        [
+            ColorStop::new(Color::hex(0xFFFFFF), 0.0),
+            ColorStop::new(Color::hex(0xEDF1FA), 1.0),
+        ]
+    }
+}
+
+pub fn card_angle() -> f32 {
+    155.0
+}
+
+/// Old `theme::panel_background()`: the plugin view / panel backdrop.
+pub fn panel_stops(theme: &Theme) -> [ColorStop; 2] {
+    if theme.is_dark() {
+        [
+            ColorStop::new(Color::hex(0x121725), 0.0),
+            ColorStop::new(Color::hex(0x0A0D15), 1.0),
+        ]
+    } else {
+        [
+            ColorStop::new(Color::hex(0xFFFFFF), 0.0),
+            ColorStop::new(Color::hex(0xF2F5FC), 1.0),
+        ]
+    }
+}
+
+pub fn panel_angle() -> f32 {
+    160.0
+}
+
+/// A flat approximation of `panel_stops` for containers that need one colour.
 pub fn panel_fill(theme: &Theme) -> Color {
-    theme.background
+    if theme.is_dark() {
+        Color::hex(0x0D111C)
+    } else {
+        Color::hex(0xFFFFFF)
+    }
+}
+
+/// Toast / floating pill background (old `rgb(0x151B2B)`).
+pub fn toast_bg(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x151B2B)
+    } else {
+        Color::hex(0xFFFFFF)
+    }
 }
 
 /// Kite's brand mark: a rounded gradient tile with a white bolt, drawn on the CPU.
@@ -110,21 +194,10 @@ pub fn brand_mark(ui: &mut Ui<'_>, size: f32) {
         p.fill_gradient(
             Rect::new(0.0, 0.0, w, h),
             radius,
-            GradientShape::Linear(135.0),
+            GradientShape::Linear(125.0),
             &stops,
         );
-        // Soft top gloss.
-        let gloss = [
-            ColorStop::new(Color::hex(0xFFFFFF).alpha(0.34), 0.0),
-            ColorStop::new(Color::hex(0xFFFFFF).alpha(0.0), 1.0),
-        ];
-        p.fill_gradient(
-            Rect::new(w * 0.12, h * 0.08, w * 0.76, h * 0.38),
-            [radius * 0.7, radius * 0.7, radius * 0.4, radius * 0.4],
-            GradientShape::Linear(180.0),
-            &gloss,
-        );
-        let icon = w * 0.54;
+        let icon = w * 0.56;
         p.icon(
             IconName::Zap,
             Rect::new((w - icon) / 2.0, (h - icon) / 2.0, icon, icon),
@@ -143,6 +216,18 @@ mod tests {
         assert!(!light.is_dark());
         assert!(dark.is_dark());
         assert_ne!(light.background, dark.background);
-        assert!(selected_border(&dark).a > selected_border(&dark).a.min(0.0));
+        assert!(dark.background == Color::hex(0x0B0E17));
+        assert!(selected_border(&dark).a > 0.2);
+    }
+
+    #[test]
+    fn overlay_and_tint_have_expected_alpha() {
+        let (light, dark) = themes();
+        assert!((overlay(&dark, 0x08).a - 8.0 / 255.0).abs() < 0.01);
+        assert!((tint(ACCENT, 0x26).a - 0x26 as f32 / 255.0).abs() < 0.01);
+        // Light overlays are ink-tinted, dark overlays are white-tinted.
+        assert_ne!(overlay(&light, 0x10), overlay(&dark, 0x10));
+        // The old Kite card gradient starts at 0x1B2135 in the dark theme.
+        assert_eq!(card_stops(&dark)[0].color, Color::hex(0x1B2135));
     }
 }

@@ -1,12 +1,19 @@
 //! Immediate-mode UI of the main Kite panel: search header, category tabs,
-//! home grid (favorites, drag reorder, paging), result list, inline calculator,
-//! plugin view region, context menu, launch indicator and drop overlay.
+//! home grid (favorites, drag reorder, automatic infinite scroll), result list,
+//! inline calculator, plugin view region, context menu, launch indicator and
+//! drop overlay.
+//!
+//! The layout and visual tokens intentionally follow the pre-migration GPUI
+//! Kite: full-window 155° navy gradient card, a rounded search field with
+//! `Alt Space` keycaps and the settings gear, fixed 112 px grid cells, 54 px
+//! result rows and bottom-right toast pills. The only intentional additions are
+//! the category filter chips (Tab / Shift+Tab) required by the CPUI migration.
 
 use std::time::Duration;
 
 use cpui::{
-    Bitmap, Color, CursorIcon, IconName, Key, Rect, Response, Shortcut, Sizing, Style,
-    ToastPosition, Ui,
+    Bitmap, Color, CursorIcon, GradientShape, IconName, Key, Rect, Response, Shortcut, Sizing,
+    Style, ToastPosition, Ui,
 };
 
 use crate::assets;
@@ -17,7 +24,10 @@ use crate::launcher::{
 };
 use crate::theme;
 
-pub(crate) const GRID_COLS: usize = 6;
+/// Grid cell width (logical px), same as the old GPUI Kite grid.
+pub(crate) const GRID_CELL_W: f32 = 112.0;
+/// Gap between grid cells.
+const GRID_GAP: f32 = 8.0;
 
 pub struct HeaderOutcome {
     pub changed: bool,
@@ -26,9 +36,10 @@ pub struct HeaderOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// Shared presentational helpers
+// Shared presentational helpers (old Kite visual vocabulary)
 // ---------------------------------------------------------------------------
 
+/// Keyboard-key hint chip: 20 px high, 4 px radius, white(0x0A) fill.
 pub(crate) fn keycap(ui: &mut Ui<'_>, label: &str) {
     let t = ui.theme();
     ui.container(
@@ -36,11 +47,10 @@ pub(crate) fn keycap(ui: &mut Ui<'_>, label: &str) {
             .items_center()
             .justify_center()
             .h(20.0)
-            .min_w(22.0)
             .px(6.0)
-            .rounded(5.0)
-            .bg(theme::keycap_bg(&t))
-            .border(1.0, t.border),
+            .rounded(4.0)
+            .bg(theme::overlay(&t, 0x0A))
+            .border(1.0, theme::overlay(&t, 0x12)),
     )
     .children(|ui| {
         ui.text(label).text_size(10.0).font_medium().muted();
@@ -51,8 +61,8 @@ pub(crate) fn pill(ui: &mut Ui<'_>, label: &str, tint: Color) {
     ui.container(
         Style::row()
             .items_center()
-            .px(8.0)
-            .py(3.0)
+            .px(7.0)
+            .py(2.0)
             .rounded(6.0)
             .bg(tint.alpha(0.16)),
     )
@@ -60,8 +70,7 @@ pub(crate) fn pill(ui: &mut Ui<'_>, label: &str, tint: Color) {
         ui.text(label)
             .text_size(10.0)
             .font_semibold()
-            .text_color(tint)
-            .letter_spacing(0.5);
+            .text_color(tint);
     });
 }
 
@@ -71,20 +80,21 @@ pub(crate) fn soft_badge(ui: &mut Ui<'_>, icon: IconName, tint: Color, size: f32
             .size(size, size)
             .items_center()
             .justify_center()
-            .rounded(size * 0.30)
-            .bg(tint.alpha(0.14)),
+            .rounded(size * 0.24)
+            .bg(tint.alpha(0.16)),
     )
     .children(|ui| {
         ui.icon(icon).size(size * 0.52).text_color(tint);
     });
 }
 
-/// Rounded tinted tile with either a CPUI vector icon (asset paths), a single
-/// glyph (calculator `=`, app fallback) or the plugin plug icon.
+/// Tinted glass icon tile (old `icon_tile`): translucent accent fill, accent
+/// border, icon/glyph in the accent colour.
 pub(crate) fn icon_tile(ui: &mut Ui<'_>, icon: &str, accent: u32, size: f32) {
-    let t = ui.theme();
     let tint = Color::hex(accent);
-    let bg = tint.alpha(if t.is_dark() { 0.18 } else { 0.14 });
+    let bg = theme::tint(accent, 0x26);
+    let border = theme::tint(accent, 0x40);
+    let radius = (size * 0.205).clamp(4.0, 10.0);
     let is_asset = icon.trim().starts_with("icons/");
     let vector = assets::icon(icon);
     let glyph: String = icon.chars().next().map(|c| c.to_string()).unwrap_or_default();
@@ -93,23 +103,25 @@ pub(crate) fn icon_tile(ui: &mut Ui<'_>, icon: &str, accent: u32, size: f32) {
             .size(size, size)
             .items_center()
             .justify_center()
-            .rounded(size * 0.24)
-            .bg(bg),
+            .rounded(radius)
+            .bg(bg)
+            .border(1.0, border),
     )
     .children(|ui| {
         if is_asset {
-            ui.icon(vector).size(size * 0.52).text_color(tint);
+            ui.icon(vector).size(size * 0.56).text_color(tint);
         } else if glyph.is_empty() {
             ui.icon(IconName::Plug).size(size * 0.52).text_color(tint);
         } else {
             ui.text(glyph)
-                .text_size(size * 0.42)
-                .font_bold()
+                .text_size(size * 0.41)
+                .font_semibold()
                 .text_color(tint);
         }
     });
 }
 
+/// Old Kite empty state: 52 px rounded icon box over a title and dim hint.
 pub(crate) fn empty_state(ui: &mut Ui<'_>, icon: IconName, title: &str, hint: &str) {
     let t = ui.theme();
     ui.container(
@@ -121,26 +133,38 @@ pub(crate) fn empty_state(ui: &mut Ui<'_>, icon: IconName, title: &str, hint: &s
             .gap(8.0),
     )
     .children(|ui| {
-        soft_badge(ui, icon, t.accent, 46.0);
-        ui.text(title).text_size(15.0).font_semibold();
-        ui.text(hint).text_size(12.0).muted();
+        ui.container(
+            Style::row()
+                .size(52.0, 52.0)
+                .items_center()
+                .justify_center()
+                .rounded(13.0)
+                .bg(theme::overlay(&t, 0x06))
+                .border(1.0, theme::overlay(&t, 0x0C)),
+        )
+        .children(|ui| {
+            ui.icon(icon).size(24.0).text_color(theme::dim(&t));
+        });
+        ui.text(title).text_size(14.0).font_semibold();
+        ui.text(hint).text_size(12.0).text_color(theme::dim(&t));
     });
 }
 
+/// The settings gear inside the search box (old 24 px, radius 6).
 fn settings_icon_button(ui: &mut Ui<'_>, app: &mut LauncherApp) {
     let t = ui.theme();
     let (_, resp) = ui
         .container(
             Style::row()
-                .size(28.0, 28.0)
+                .size(24.0, 24.0)
                 .items_center()
                 .justify_center()
-                .rounded(8.0),
+                .rounded(6.0),
         )
-        .hover(move |s| s.bg(t.muted))
+        .hover(move |s| s.bg(theme::overlay(&t, 0x12)))
         .children_with_response(|ui| {
             ui.icon(IconName::Settings)
-                .size(15.0)
+                .size(14.0)
                 .text_color(t.muted_foreground);
         });
     if resp.hovered() {
@@ -153,9 +177,17 @@ fn settings_icon_button(ui: &mut Ui<'_>, app: &mut LauncherApp) {
 }
 
 // ---------------------------------------------------------------------------
-// Header / tabs / footer
+// Header / tabs
 // ---------------------------------------------------------------------------
 
+fn hotkey_parts(app: &LauncherApp) -> Vec<String> {
+    Hotkey::parse(&app.settings.hotkey)
+        .map(|h| h.display_parts())
+        .unwrap_or_default()
+}
+
+/// Old Kite search bar: 46 px rounded-8 field with search icon, 19 px input,
+/// clear button, `Alt Space` keycaps and the settings gear.
 fn header(app: &mut LauncherApp, ui: &mut Ui<'_>) -> HeaderOutcome {
     let mut out = HeaderOutcome {
         changed: false,
@@ -169,78 +201,91 @@ fn header(app: &mut LauncherApp, ui: &mut Ui<'_>) -> HeaderOutcome {
     } else {
         "搜索应用、设置，或输入关键字…"
     };
-
     let t = ui.theme();
+    let parts = hotkey_parts(app);
+
     ui.container(
-        Style::row()
+        Style::column()
             .w_fill()
-            .h(54.0)
-            .px(14.0)
-            .gap(10.0)
-            .items_center(),
+            .pt(12.0)
+            .px(12.0)
+            .pb(8.0),
     )
     .children(|ui| {
-        theme::brand_mark(ui, 30.0);
-        ui.container(Style::row().w_fill().items_center().gap(8.0))
-            .children(|ui| {
-                if query_empty {
-                    ui.icon(IconName::Search)
-                        .size(17.0)
-                        .text_color(t.muted_foreground);
-                }
-                let input = ui
-                    .text_input(&mut app.query)
-                    .placeholder(placeholder)
-                    .unframed()
-                    .autofocus()
-                    .w_fill();
-                let response = input.response();
-                out.changed = response.changed();
-                out.input = Some(response);
-            });
-        if !query_empty {
-            let (_, clear) = ui
-                .container(
-                    Style::row()
-                        .size(24.0, 24.0)
-                        .items_center()
-                        .justify_center()
-                        .rounded(6.0),
-                )
-                .hover(move |s| s.bg(t.muted))
-                .children_with_response(|ui| {
-                    ui.icon(IconName::Close)
-                        .size(12.0)
-                        .text_color(t.muted_foreground);
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(46.0)
+                .px(12.0)
+                .gap(10.0)
+                .items_center()
+                .rounded(8.0)
+                .bg(theme::overlay(&t, 0x08))
+                .border(1.0, theme::overlay(&t, 0x10)),
+        )
+        .children(|ui| {
+            ui.icon(IconName::Search)
+                .size(17.0)
+                .text_color(theme::dim(&t));
+            ui.container(Style::row().w_fill().items_center()).children(|ui| {
+                let big = ui.theme().with_font_size(19.0);
+                ui.with_theme(big, |ui| {
+                    let input = ui
+                        .text_input(&mut app.query)
+                        .placeholder(placeholder)
+                        .unframed()
+                        .autofocus()
+                        .w_fill();
+                    let response = input.response();
+                    out.changed = response.changed();
+                    out.input = Some(response);
                 });
-            if clear.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
+            });
+            if !query_empty {
+                let (_, clear) = ui
+                    .container(
+                        Style::row()
+                            .size(22.0, 22.0)
+                            .items_center()
+                            .justify_center()
+                            .rounded(6.0)
+                            .bg(theme::overlay(&t, 0x0A)),
+                    )
+                    .hover(move |s| s.bg(theme::overlay(&t, 0x1A)))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Close)
+                            .size(10.0)
+                            .text_color(t.muted_foreground);
+                    });
+                if clear.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                ui.tooltip(&clear, "清空");
+                if clear.clicked() {
+                    out.clear_clicked = true;
+                }
             }
-            ui.tooltip(&clear, "清空");
-            if clear.clicked() {
-                out.clear_clicked = true;
-            }
-        }
-        keycap(ui, "Esc");
-        settings_icon_button(ui, app);
+            ui.container(Style::row().gap(4.0).items_center()).children(|ui| {
+                for part in &parts {
+                    keycap(ui, part);
+                }
+            });
+            settings_icon_button(ui, app);
+        });
     });
     out
 }
 
-fn hotkey_parts(app: &LauncherApp) -> Vec<String> {
-    Hotkey::parse(&app.settings.hotkey)
-        .map(|h| h.display_parts())
-        .unwrap_or_default()
-}
-
+/// Category filter chips (new feature) styled like the old settings tab chips:
+/// 28 px high, radius 7, accent tinted fill + accent border when active.
 fn tabs_row(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let mut clicked: Option<CategoryTab> = None;
     ui.container(
         Style::row()
             .w_fill()
-            .h(36.0)
-            .px(14.0)
+            .px(12.0)
+            .pb(8.0)
             .gap(6.0)
             .items_center(),
     )
@@ -248,23 +293,37 @@ fn tabs_row(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         for tab in CategoryTab::ALL {
             let selected = app.tab == tab;
             let bg = if selected {
-                t.accent.alpha(0.18)
+                theme::tint(theme::ACCENT, 0x26)
             } else {
-                Color::hex(0).alpha(0.0)
+                theme::overlay(&t, 0x06)
             };
-            let fg = if selected { t.accent } else { t.muted_foreground };
+            let border = if selected {
+                theme::tint(theme::ACCENT, 0x50)
+            } else {
+                theme::overlay(&t, 0x0E)
+            };
+            let fg = if selected {
+                t.accent
+            } else {
+                t.muted_foreground
+            };
+            let hover_t = t;
             let (_, resp) = ui
                 .container(
                     Style::row()
-                        .h(26.0)
-                        .px(10.0)
+                        .h(28.0)
+                        .px(12.0)
                         .items_center()
-                        .rounded(8.0)
+                        .rounded(7.0)
+                        .border(1.0, border)
                         .bg(bg),
                 )
-                .hover(move |s| s.bg(t.muted))
+                .hover(move |s| s.bg(theme::overlay(&hover_t, 0x14)))
                 .children_with_response(|ui| {
-                    ui.text(tab.label()).text_size(12.0).font_medium().text_color(fg);
+                    ui.text(tab.label())
+                        .text_size(12.5)
+                        .font_semibold()
+                        .text_color(fg);
                 });
             if resp.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
@@ -273,49 +332,10 @@ fn tabs_row(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                 clicked = Some(tab);
             }
         }
-        ui.spacer();
-        let parts = hotkey_parts(app);
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                ui.text("+").text_size(10.0).muted();
-            }
-            keycap(ui, part);
-        }
-        ui.text("唤起").text_size(11.0).muted();
     });
     if let Some(tab) = clicked {
         app.set_tab(tab);
     }
-}
-
-fn footer(app: &LauncherApp, ui: &mut Ui<'_>, hints: &[(&str, &str)]) {
-    let t = ui.theme();
-    ui.canvas(Sizing::FILL, 1.0).paint(move |p| {
-        let (w, h) = p.size();
-        p.rect(Rect::new(0.0, 0.0, w, h), t.border.alpha(0.8));
-    });
-    ui.container(
-        Style::row()
-            .w_fill()
-            .h(34.0)
-            .px(16.0)
-            .gap(6.0)
-            .items_center(),
-    )
-    .children(|ui| {
-        for (key, label) in hints {
-            keycap(ui, key);
-            ui.text(*label).text_size(11.0).muted();
-        }
-        ui.spacer();
-        if app.restart_hint {
-            ui.icon(IconName::Warning)
-                .size(12.0)
-                .text_color(Color::hex(theme::WARN));
-            ui.text("重启后生效").text_size(11.0).muted();
-        }
-        ui.text("纯 CPU · CPUI 0.4.2").text_size(10.5).muted();
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -388,7 +408,7 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                 app.favorite_drag = None;
             }
         } else if down {
-            if let (Some(p), _) = (pointer, drag.start) {
+            if let Some(p) = pointer {
                 if (p.0 - drag.start.0).abs() + (p.1 - drag.start.1).abs() > 6.0 {
                     if let Some(state) = app.favorite_drag.as_mut() {
                         state.active = true;
@@ -467,12 +487,9 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                         moved = true;
                     }
                     if moved {
+                        // 只请求把选中格滚入视野；触底自动加载下一页由
+                        // home_body 的滚动指标（剩余 ≤140 px）统一处理。
                         app.scroll_to_cursor = true;
-                        if app.results.len() < app.home_total
-                            && app.cursor + cols >= app.results.len()
-                        {
-                            app.load_more_home();
-                        }
                     }
                 } else if down {
                     app.cursor = (app.cursor + 1) % total;
@@ -491,17 +508,50 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     // ---- Layout ------------------------------------------------------------
     let t = ui.theme();
     ui.stack().fill().children(|ui| {
-        ui.container(Style::column().fill().p(10.0)).children(|ui| {
-            ui.container(
-                Style::column()
-                    .fill()
-                    .rounded(18.0)
-                    .bg(theme::panel_fill(&t))
-                    .border(1.0, t.border)
-                    .shadow(26.0, 8.0, t.shadow)
-                    .overflow_hidden(),
-            )
-            .children(|ui| {
+        // 旧版整窗卡片：155° 深海军蓝渐变 + 1 px 白 0x16 描边，圆角 12。
+        ui.container(Style::column().absolute().inset(0.0)).children(|ui| {
+            let stops = theme::card_stops(&t);
+            ui.canvas(Sizing::FILL, Sizing::FILL).paint(move |p| {
+                let (w, h) = p.size();
+                p.fill_gradient(
+                    Rect::new(0.0, 0.0, w, h),
+                    12.0,
+                    GradientShape::Linear(theme::card_angle()),
+                    &stops,
+                );
+            });
+        });
+        ui.container(
+            Style::column()
+                .fill()
+                .rounded(12.0)
+                .border(1.0, theme::overlay(&t, 0x16))
+                .overflow_hidden(),
+        )
+        .children(|ui| {
+            if let Some((idx, rest)) = app.split_plugin_query() {
+                let keyword = app
+                    .plugins
+                    .plugin(idx)
+                    .map(|p| p.keyword.clone())
+                    .unwrap_or_default();
+                let name = app
+                    .plugins
+                    .plugin(idx)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let entering = app.active_plugin != Some(idx);
+                plugin_header(app, ui, &name, &keyword);
+                if entering && app.plugin_error.is_none() {
+                    app.need_focus = true;
+                }
+                let ok = app.plugin_error.is_none()
+                    && app.ensure_active_plugin(idx)
+                    && plugin_page(app, ui, &keyword, &rest);
+                if !ok {
+                    plugin_error_page(app, ui);
+                }
+            } else {
                 let outcome = header(app, ui);
                 if outcome.clear_clicked {
                     app.close_plugin_to_search(true);
@@ -520,51 +570,18 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                         app.need_focus = false;
                     }
                 }
-
-                if let Some((idx, rest)) = app.split_plugin_query() {
-                    let keyword = app
-                        .plugins
-                        .plugin(idx)
-                        .map(|p| p.keyword.clone())
-                        .unwrap_or_default();
-                    let name = app
-                        .plugins
-                        .plugin(idx)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default();
-                    plugin_bar(app, ui, &name, &keyword, idx);
-                    let ok = app.plugin_error.is_none()
-                        && app.ensure_active_plugin(idx)
-                        && plugin_page(app, ui, &keyword, &rest);
-                    if ok {
-                        footer(app, ui, &[("Esc", "返回搜索"), ("Ctrl+D", "分离窗口")]);
-                    } else {
-                        plugin_error_page(app, ui);
-                    }
-                } else {
-                    if app.active_plugin.is_some() || app.plugin_error.is_some() {
-                        app.end_plugin();
-                        app.plugin_error = None;
-                        app.plugin_error_keyword = None;
-                    }
-                    tabs_row(app, ui);
-                    if app.query.trim().is_empty() {
-                        home_body(app, ui);
-                        footer(
-                            app,
-                            ui,
-                            &[("↑↓←→", "选择"), ("↵", "打开"), ("Tab", "分类"), ("Esc", "隐藏")],
-                        );
-                    } else {
-                        results_body(app, ui);
-                        footer(
-                            app,
-                            ui,
-                            &[("↑↓", "选择"), ("↵", "打开"), ("Tab", "分类"), ("Esc", "清空")],
-                        );
-                    }
+                if app.active_plugin.is_some() || app.plugin_error.is_some() {
+                    app.end_plugin();
+                    app.plugin_error = None;
+                    app.plugin_error_keyword = None;
                 }
-            });
+                tabs_row(app, ui);
+                if app.query.trim().is_empty() {
+                    home_body(app, ui);
+                } else {
+                    results_body(app, ui);
+                }
+            }
         });
 
         // ---- Overlays -------------------------------------------------------
@@ -581,8 +598,7 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     });
 }
 
-/// When the plugin error page is shown the footer hints are drawn by the
-/// plugin bar itself; the body still gets a footer for consistency.
+/// Error page shown when a plugin fails to create/render (panic isolation).
 pub(crate) fn plugin_error_page(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let message = app
@@ -595,64 +611,80 @@ pub(crate) fn plugin_error_page(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             .h_fill()
             .items_center()
             .justify_center()
-            .gap(9.0)
+            .gap(8.0)
             .p(18.0),
     )
     .children(|ui| {
-        soft_badge(ui, IconName::Warning, t.danger, 48.0);
-        ui.text("扩展暂时不可用").text_size(16.0).font_semibold();
+        ui.container(
+            Style::row()
+                .size(52.0, 52.0)
+                .items_center()
+                .justify_center()
+                .rounded(13.0)
+                .bg(theme::tint(theme::DANGER, 0x1F))
+                .border(1.0, theme::tint(theme::DANGER, 0x40)),
+        )
+        .children(|ui| {
+            ui.icon(IconName::Warning)
+                .size(24.0)
+                .text_color(Color::hex(theme::DANGER));
+        });
+        ui.text("扩展暂时不可用").text_size(14.0).font_semibold();
         ui.text(message)
-            .text_size(12.5)
-            .muted()
+            .text_size(12.0)
+            .text_color(theme::dim(&t))
             .text_align(cpui::Align::Center);
         ui.text("按 Esc 返回搜索，或删除扩展目录下对应的 DLL 后重启 Kite")
-            .text_size(11.5)
-            .muted();
+            .text_size(12.0)
+            .text_color(theme::dim(&t));
     });
 }
 
-fn plugin_bar(app: &mut LauncherApp, ui: &mut Ui<'_>, name: &str, keyword: &str, idx: usize) {
+/// Old Kite extension header: plugin tab chip + Esc hint + settings gear.
+fn plugin_header(app: &mut LauncherApp, ui: &mut Ui<'_>, name: &str, keyword: &str) {
     let t = ui.theme();
-    let accent = app
-        .plugins
-        .plugin(idx)
-        .map(|_| t.accent)
-        .unwrap_or(t.accent);
     let mut close_clicked = false;
     ui.container(
         Style::row()
             .w_fill()
-            .h(40.0)
-            .px(16.0)
+            .pt(12.0)
+            .px(12.0)
+            .pb(8.0)
             .gap(8.0)
             .items_center(),
     )
     .children(|ui| {
         ui.container(
             Style::row()
-                .h(30.0)
-                .px(8.0)
+                .h(38.0)
+                .min_w(0.0)
+                .pl(8.0)
+                .pr(6.0)
                 .gap(8.0)
                 .items_center()
-                .rounded(9.0)
-                .bg(t.muted)
-                .border(1.0, t.border),
+                .rounded(10.0)
+                .bg(theme::overlay(&t, 0x0A))
+                .border(1.0, theme::overlay(&t, 0x14)),
         )
         .children(|ui| {
-            icon_tile(ui, "", 0x7C9CFF, 22.0);
-            ui.text(name).text_size(13.0).font_semibold();
-            ui.text(keyword).text_size(11.0).muted();
+            icon_tile(ui, "", theme::ACCENT, 22.0);
+            ui.text(name).text_size(13.5).font_semibold();
+            ui.text(keyword)
+                .text_size(11.5)
+                .text_color(theme::dim(&t));
             let (_, close) = ui
                 .container(
                     Style::row()
-                        .size(20.0, 20.0)
+                        .size(22.0, 22.0)
                         .items_center()
                         .justify_center()
-                        .rounded(5.0),
+                        .rounded(6.0),
                 )
-                .hover(move |s| s.bg(t.background))
+                .hover(move |s| s.bg(theme::overlay(&t, 0x18)))
                 .children_with_response(|ui| {
-                    ui.icon(IconName::Close).size(10.0).text_color(t.muted_foreground);
+                    ui.icon(IconName::Close)
+                        .size(10.0)
+                        .text_color(t.muted_foreground);
                 });
             if close.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
@@ -662,45 +694,82 @@ fn plugin_bar(app: &mut LauncherApp, ui: &mut Ui<'_>, name: &str, keyword: &str,
             }
         });
         ui.spacer();
-        keycap(ui, "Ctrl");
-        ui.text("+").text_size(10.0).muted();
-        keycap(ui, "D");
-        ui.text("分离窗口").text_size(11.0).muted();
         keycap(ui, "Esc");
-        ui.text("返回搜索").text_size(11.0).muted();
-        let _ = accent;
+        ui.text("返回搜索")
+            .text_size(11.0)
+            .text_color(theme::dim(&t));
+        settings_icon_button(ui, app);
     });
     if close_clicked {
         app.close_plugin_to_search(true);
     }
 }
 
+/// Extension view region: query input row (old ExtensionInputElement position)
+/// above the plugin-drawn surface.
 fn plugin_page(app: &mut LauncherApp, ui: &mut Ui<'_>, keyword: &str, rest: &str) -> bool {
     let t = ui.theme();
     let mut ok = true;
+    let mut changed = false;
+    let mut input_resp: Option<Response> = None;
     ui.container(
         Style::column()
             .w_fill()
             .h_fill()
-            .px(14.0)
-            .pb(10.0)
-            .pt(2.0),
+            .px(12.0)
+            .pb(10.0),
     )
     .children(|ui| {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(34.0)
+                .px(4.0)
+                .gap(8.0)
+                .items_center(),
+        )
+        .children(|ui| {
+            ui.icon(IconName::Search)
+                .size(14.0)
+                .text_color(theme::dim(&t));
+            let input = ui
+                .text_input(&mut app.query)
+                .placeholder("输入扩展参数…")
+                .unframed()
+                .autofocus()
+                .w_fill();
+            let response = input.response();
+            changed = response.changed();
+            input_resp = Some(response);
+        });
         ui.container(
             Style::column()
                 .w_fill()
                 .h_fill()
                 .p(12.0)
-                .rounded(12.0)
-                .bg(t.surface)
-                .border(1.0, t.border)
+                .rounded(8.0)
+                .bg(theme::panel_fill(&t))
+                .border(1.0, theme::overlay(&t, 0x0C))
                 .overflow_hidden(),
         )
         .children(|ui| {
-            ok = app.render_plugin_frame(ui, keyword, rest);
+            if app.has_plugin_prefix() {
+                ok = app.render_plugin_frame(ui, keyword, rest);
+            }
         });
     });
+    if app.need_focus {
+        if let Some(resp) = &input_resp {
+            ui.focus(resp);
+            app.need_focus = false;
+        }
+    }
+    if changed {
+        app.cursor = 0;
+        app.plugin_error = None;
+        app.plugin_error_keyword = None;
+        app.recompute();
+    }
     ok
 }
 
@@ -708,8 +777,30 @@ fn plugin_page(app: &mut LauncherApp, ui: &mut Ui<'_>, keyword: &str, rest: &str
 // Home grid
 // ---------------------------------------------------------------------------
 
+fn home_empty_state(app: &LauncherApp, ui: &mut Ui<'_>) {
+    if app.tab == CategoryTab::All {
+        empty_state(
+            ui,
+            IconName::Modules,
+            "主界面还是空的",
+            "在搜索结果中右键收藏，或使用过的应用和工具，都会出现在这里",
+        );
+    } else {
+        let label = app.tab.label();
+        empty_state(
+            ui,
+            IconName::Modules,
+            &format!("「{label}」分类下没有内容"),
+            "按 Tab 切换到其它分类，或输入关键词直接搜索",
+        );
+    }
+}
+
 fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
-    app.grid_cols = GRID_COLS;
+    // Old Kite grid geometry: cols = floor((width - 24 + gap) / (cell + gap)).
+    let width = ui.window_size().0;
+    let cols = (((width - 24.0 + GRID_GAP) / (GRID_CELL_W + GRID_GAP)).floor() as usize).max(1);
+    app.grid_cols = cols;
     app.fav_rects.clear();
     let rows: Vec<(kite_core::search::SearchItem, Option<Bitmap>)> = app
         .results
@@ -723,124 +814,118 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let mut activated: Option<usize> = None;
     let mut secondary: Option<(usize, (f32, f32))> = None;
     let mut pressed: Option<(usize, (f32, f32))> = None;
+    let mut hovered_index: Option<usize> = None;
     let mut load_more = false;
     let cursor = app.cursor;
+    let scroll_to_cursor = app.scroll_to_cursor;
 
-    ui.scroll().w_fill().h_fill().children(|ui| {
-        ui.column().w_fill().px(14.0).pt(2.0).pb(8.0).gap(8.0).children(|ui| {
-            if rows.is_empty() {
-                let label = app.tab.label();
-                empty_state(
-                    ui,
-                    IconName::Sparkle,
-                    &format!("「{label}」分类下没有内容"),
-                    "按 Tab 切换到其它分类，或输入关键词直接搜索",
-                );
-                return;
-            }
-            ui.grid_cols(GRID_COLS as u32).gap(8.0).w_fill().children(|ui| {
-                for (index, (item, bitmap)) in rows.iter().enumerate() {
-                    let selected = index == cursor;
-                    let t = ui.theme();
-                    let is_fav = favorites.iter().any(|id| id == &item.id);
-                    let fav_pos = favorites.iter().position(|id| id == &item.id);
-                    let base = Style::column()
-                        .w_fill()
-                        .h(92.0)
-                        .p(8.0)
-                        .gap(6.0)
-                        .items_center()
-                        .justify_center()
-                        .rounded(12.0)
-                        .bg(if selected {
-                            theme::selected_bg(&t)
-                        } else {
-                            t.background.alpha(0.0)
-                        })
-                        .border(
-                            1.0,
-                            if selected {
-                                theme::selected_border(&t)
+    if rows.is_empty() {
+        if app.favorite_drag.is_none() {
+            home_empty_state(app, ui);
+        }
+        app.scroll_to_cursor = false;
+        app.home_scroll = None;
+        app.fav_rects = rects;
+        return;
+    }
+
+    let scroll = ui.scroll().w_fill().h_fill().children_with_response(|ui| {
+        ui.container(
+            Style::column()
+                .w_fill()
+                .px(12.0)
+                .pb(10.0)
+                .gap(GRID_GAP),
+        )
+        .children(|ui| {
+            ui.grid_cols(cols as u32)
+                .w_fill()
+                .gap(GRID_GAP)
+                .children(|ui| {
+                    for (index, (item, bitmap)) in rows.iter().enumerate() {
+                        let selected = index == cursor;
+                        let t = ui.theme();
+                        let fav_pos = favorites.iter().position(|id| id == &item.id);
+                        let base = Style::column()
+                            .w_fill()
+                            .pt(10.0)
+                            .pb(9.0)
+                            .px(4.0)
+                            .gap(7.0)
+                            .items_center()
+                            .rounded(10.0)
+                            .bg(if selected {
+                                theme::selected_bg(&t)
                             } else {
                                 t.background.alpha(0.0)
-                            },
-                        );
-                    let hover_t = t;
-                    let (_, resp) = ui
-                        .container(base)
-                        .hover(move |s| {
-                            if selected {
-                                s.bg(theme::selected_bg(&hover_t))
-                                    .border(1.0, theme::selected_border(&hover_t))
-                            } else {
-                                s.bg(hover_t.muted).border(1.0, hover_t.border)
-                            }
-                        })
-                        .children_with_response(|ui| {
-                            if let Some(bitmap) = bitmap {
-                                ui.container(
-                                    Style::row()
-                                        .size(40.0, 40.0)
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(9.0)
-                                        .bg(if t.is_dark() {
-                                            Color::hex(0xEEF0F4)
-                                        } else {
-                                            Color::hex(0xFFFFFF)
-                                        }),
-                                )
-                                .children(|ui| {
-                                    ui.image(bitmap).size(32.0, 32.0);
-                                });
-                            } else {
-                                icon_tile(ui, &item.icon, item.accent, 40.0);
-                            }
-                            ui.text(&item.title)
-                                .text_size(12.0)
-                                .font_medium()
-                                .truncate()
-                                .w_fill()
-                                .text_align(cpui::Align::Center);
-                            if is_fav {
-                                ui.container(
-                                    Style::row()
-                                        .absolute()
-                                        .top(5.0)
-                                        .right(6.0)
-                                        .size(14.0, 14.0)
-                                        .items_center()
-                                        .justify_center(),
-                                )
-                                .children(|ui| {
-                                    ui.icon(IconName::Star)
-                                        .size(10.0)
-                                        .text_color(Color::hex(theme::WARN));
-                                });
-                            }
-                        });
-                    if resp.hovered() {
-                        ui.set_cursor(CursorIcon::Pointer);
-                    }
-                    if let Some(pos) = fav_pos {
-                        rects.push((pos, resp.rect()));
-                    }
-                    if resp.clicked() {
-                        activated = Some(index);
-                    }
-                    if resp.secondary_clicked() && supports_context_menu(item) {
-                        secondary = Some((index, ui.pointer().unwrap_or(rect_center(resp.rect()))));
-                    }
-                    if resp.pressed() {
+                            })
+                            .border(
+                                1.0,
+                                if selected {
+                                    theme::selected_border(&t)
+                                } else {
+                                    t.background.alpha(0.0)
+                                },
+                            );
+                        let hover_t = t;
+                        let (_, resp) = ui
+                            .container(base)
+                            .hover(move |s| {
+                                if selected {
+                                    s.bg(theme::selected_bg(&hover_t))
+                                        .border(1.0, theme::selected_border(&hover_t))
+                                } else {
+                                    s.bg(theme::overlay(&hover_t, 0x07))
+                                }
+                            })
+                            .children_with_response(|ui| {
+                                if let Some(bitmap) = bitmap {
+                                    // 旧版首页应用图标 44 px，圆角 9。
+                                    ui.container(
+                                        Style::row()
+                                            .size(44.0, 44.0)
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(9.0)
+                                            .overflow_hidden(),
+                                    )
+                                    .children(|ui| {
+                                        ui.image(bitmap).size(44.0, 44.0);
+                                    });
+                                } else {
+                                    icon_tile(ui, &item.icon, item.accent, 44.0);
+                                }
+                                ui.text(&item.title)
+                                    .text_size(12.0)
+                                    .font_medium()
+                                    .truncate()
+                                    .w_fill()
+                                    .text_align(cpui::Align::Center);
+                            });
+                        if resp.hovered() && app.favorite_drag.is_none() {
+                            hovered_index = Some(index);
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if index == cursor && scroll_to_cursor {
+                            ui.scroll_into_view(&resp);
+                        }
                         if let Some(pos) = fav_pos {
-                            pressed = Some((pos, ui.pointer().unwrap_or(rect_center(resp.rect()))));
+                            rects.push((pos, resp.rect()));
+                        }
+                        if resp.clicked() {
+                            activated = Some(index);
+                        }
+                        if resp.secondary_clicked() && supports_context_menu(item) {
+                            secondary = Some((index, ui.pointer().unwrap_or(rect_center(resp.rect()))));
+                        }
+                        if resp.pressed() {
+                            if let Some(pos) = fav_pos {
+                                pressed =
+                                    Some((pos, ui.pointer().unwrap_or(rect_center(resp.rect()))));
+                            }
                         }
                     }
-                    if resp.hovered() && app.favorite_drag.is_none() && cursor != index && ui.input().down {
-                        // keep hover from stealing keyboard selection silently during drag
-                    }
-                }
-            });
+                });
             if shown < total {
                 let t = ui.theme();
                 let remaining = total - shown;
@@ -848,19 +933,21 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                     .container(
                         Style::row()
                             .w_fill()
-                            .h(34.0)
+                            .h(32.0)
                             .items_center()
                             .justify_center()
                             .gap(6.0)
-                            .rounded(10.0)
-                            .bg(t.muted)
-                            .border(1.0, t.border),
+                            .rounded(8.0)
+                            .bg(theme::overlay(&t, 0x05))
+                            .border(1.0, theme::overlay(&t, 0x0C)),
                     )
-                    .hover(move |s| s.bg(t.accent.alpha(0.12)))
+                    .hover(move |s| s.bg(theme::overlay(&t, 0x0D)))
                     .children_with_response(|ui| {
-                        ui.icon(IconName::ChevronDown).size(13.0).text_color(t.accent);
+                        ui.icon(IconName::ChevronDown)
+                            .size(13.0)
+                            .text_color(t.accent);
                         ui.text(format!("加载更多 · 还有 {remaining} 项"))
-                            .text_size(12.0)
+                            .text_size(11.5)
                             .font_medium()
                             .text_color(t.accent);
                     });
@@ -873,8 +960,34 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             }
         });
     });
+    let (_, area) = scroll;
+
+    // 选中项跟随键盘滚动到可见区域（修复首页网格按下键不滚动）。
+    app.scroll_to_cursor = false;
+
+    // 旧版无限滚动：距底部 ≤ 140 px 时自动加载下一页。
+    let metrics = ui.scroll_metrics(&area);
+    app.home_scroll = metrics.map(|m| (m.offset, m.max_offset()));
+    if shown < total {
+        if let Some(metrics) = metrics {
+            let max_offset = metrics.max_offset();
+            let remaining_px = max_offset - metrics.offset;
+            let mark = (metrics.offset, max_offset);
+            if max_offset > 0.0 && remaining_px <= 140.0 && app.home_autoload_mark != Some(mark) {
+                load_more = true;
+                app.home_autoload_mark = Some(mark);
+            }
+        }
+    } else {
+        app.home_autoload_mark = None;
+    }
 
     app.fav_rects = rects;
+    if let Some(index) = hovered_index {
+        if app.cursor != index {
+            app.cursor = index;
+        }
+    }
     if let Some(index) = activated {
         app.activate_index(ui, index);
     }
@@ -933,51 +1046,26 @@ fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let mut secondary: Option<(usize, (f32, f32))> = None;
     let mut hovered_index: Option<usize> = None;
     let mut scrolled = false;
-    let t = ui.theme();
 
-    ui.container(
-        Style::column()
+    if rows.is_empty() {
+        let query = app.query.trim().to_string();
+        empty_state(
+            ui,
+            IconName::Search,
+            &format!("没有找到「{query}」"),
+            "试试应用名、拼音首字母，或输入 关键字 + 空格 打开扩展",
+        );
+        app.scroll_to_cursor = false;
+        return;
+    }
+
+    ui.scroll().w_fill().h_fill().children(|ui| {
+        ui.column()
             .w_fill()
-            .h_fill()
-            .px(14.0)
-            .pt(2.0)
-            .pb(8.0)
-            .gap(6.0),
-    )
-    .children(|ui| {
-        ui.container(
-            Style::row()
-                .w_fill()
-                .h(22.0)
-                .px(6.0)
-                .items_center()
-                .gap(6.0),
-        )
-        .children(|ui| {
-            ui.text(format!("搜索结果 · {total}")).text_size(11.5).font_medium().muted();
-            ui.spacer();
-            if total > 8 {
-                ui.text(format!("已选 {}/{}", selected + 1, total))
-                    .text_size(11.0)
-                    .muted();
-            } else {
-                ui.text("按相关度排序").text_size(11.0).muted();
-            }
-        });
-
-        if rows.is_empty() {
-            let query = app.query.trim().to_string();
-            empty_state(
-                ui,
-                IconName::Search,
-                &format!("没有找到「{query}」"),
-                "试试应用名、拼音首字母，或输入扩展关键字 + 空格",
-            );
-            return;
-        }
-
-        ui.scroll().w_fill().h_fill().children(|ui| {
-            ui.column().w_fill().gap(3.0).pb(4.0).children(|ui| {
+            .gap(2.0)
+            .px(10.0)
+            .pb(10.0)
+            .children(|ui| {
                 for (index, (item, bitmap)) in rows.iter().enumerate() {
                     let is_selected = index == selected;
                     let is_fav = favorites.iter().any(|id| id == &item.id);
@@ -998,9 +1086,7 @@ fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                     }
                 }
             });
-        });
     });
-    let _ = t;
     app.scroll_to_cursor = false;
     if let Some(index) = hovered_index {
         ui.set_cursor(CursorIcon::Pointer);
@@ -1020,7 +1106,7 @@ fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     }
 }
 
-/// Draws one result row and returns `(row_container_response_wrapper, response)`.
+/// Draws one result row (54 px high, radius 8) and returns its response.
 fn result_row(
     ui: &mut Ui<'_>,
     item: &kite_core::search::SearchItem,
@@ -1032,18 +1118,18 @@ fn result_row(
     let accent = Color::hex(item.accent);
     let is_calc = item.category == kite_core::search::Category::Calculator;
     let chip_bg = if is_calc {
-        accent.alpha(0.20)
+        theme::tint(item.accent, 0x22)
     } else {
-        t.muted
+        theme::overlay(&t, 0x07)
     };
-    let chip_fg = if is_calc { accent } else { t.muted_foreground };
+    let chip_fg = if is_calc { accent } else { theme::dim(&t) };
     let base = Style::row()
         .w_fill()
         .h(54.0)
         .px(10.0)
         .gap(12.0)
         .items_center()
-        .rounded(12.0)
+        .rounded(8.0)
         .bg(if selected {
             theme::selected_bg(&t)
         } else {
@@ -1067,7 +1153,7 @@ fn result_row(
                 s.bg(theme::selected_bg(&hover_t))
                     .border(1.0, theme::selected_border(&hover_t))
             } else {
-                s.bg(hover_t.muted).border(1.0, hover_t.border)
+                s.bg(theme::overlay(&hover_t, 0x07))
             }
         })
         .children_with_response(|ui| {
@@ -1084,27 +1170,24 @@ fn result_row(
                 .children(|_| {});
             }
             if let Some(bitmap) = bitmap {
+                // 旧版真实图标：36 px，圆角 6。
                 ui.container(
                     Style::row()
-                        .size(40.0, 40.0)
+                        .size(36.0, 36.0)
                         .items_center()
                         .justify_center()
-                        .rounded(9.0)
-                        .bg(if t.is_dark() {
-                            Color::hex(0xEEF0F4)
-                        } else {
-                            Color::hex(0xFFFFFF)
-                        }),
+                        .rounded(6.0)
+                        .overflow_hidden(),
                 )
                 .children(|ui| {
-                    ui.image(bitmap).size(32.0, 32.0);
+                    ui.image(bitmap).size(36.0, 36.0);
                 });
             } else {
-                icon_tile(ui, &item.icon, item.accent, 38.0);
+                icon_tile(ui, &item.icon, item.accent, 36.0);
             }
-            ui.column().w_fill().gap(1.0).children(|ui| {
+            ui.column().w_fill().gap(2.0).children(|ui| {
                 ui.text(&item.title)
-                    .text_size(14.0)
+                    .text_size(14.5)
                     .font_semibold()
                     .truncate()
                     .w_fill();
@@ -1124,7 +1207,7 @@ fn result_row(
                     .h(20.0)
                     .px(8.0)
                     .items_center()
-                    .rounded(6.0)
+                    .rounded(4.0)
                     .bg(chip_bg),
             )
             .children(|ui| {
@@ -1138,9 +1221,8 @@ fn result_row(
                     .size(15.0)
                     .text_color(t.accent);
             } else {
-                ui.icon(IconName::ChevronRight)
-                    .size(15.0)
-                    .text_color(t.muted_foreground.alpha(0.55));
+                // 旧版未选中行右侧留白占位（无箭头）。
+                ui.container(Style::row().size(15.0, 15.0)).children(|_| {});
             }
         });
     ((), resp)
@@ -1200,6 +1282,7 @@ fn context_menu(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
     let x = menu.position.0.min((win_w - menu_w - 8.0).max(8.0)).max(8.0);
     let y = menu.position.1.min((win_h - menu_h - 8.0).max(8.0)).max(8.0);
     let mut chosen: Option<ContextAction> = None;
+    let bg = theme::toast_bg(t);
     ui.container(
         Style::column()
             .absolute()
@@ -1208,37 +1291,35 @@ fn context_menu(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
             .w(menu_w)
             .p(6.0)
             .gap(2.0)
-            .rounded(12.0)
-            .bg(t.surface)
-            .border(1.0, t.border_strong)
+            .rounded(8.0)
+            .bg(bg)
+            .border(1.0, theme::overlay(t, 0x1C))
             .shadow(16.0, 6.0, t.shadow),
     )
     .children(|ui| {
-        let _ = ui.container(Style::row().h(1.0).bg(t.muted)).children(|_| {});
         ui.container(Style::row().px(8.0).pt(2.0).pb(3.0)).children(|ui| {
             ui.text(&item.title)
                 .text_size(11.0)
                 .font_semibold()
-                .muted()
+                .text_color(theme::dim(t))
                 .truncate()
                 .w_fill();
         });
         for (kind, label, icon) in &kinds {
-            let hover_t = *t;
             let (_, resp) = ui
                 .container(
                     Style::row()
                         .w_fill()
-                        .h(32.0)
+                        .h(30.0)
                         .px(8.0)
                         .gap(8.0)
                         .items_center()
-                        .rounded(8.0),
+                        .rounded(5.0),
                 )
-                .hover(move |s| s.bg(hover_t.muted))
+                .hover(move |s| s.bg(theme::overlay(t, 0x12)))
                 .children_with_response(|ui| {
                     ui.icon(*icon).size(14.0).text_color(t.muted_foreground);
-                    ui.text(*label).text_size(12.5);
+                    ui.text(*label).text_size(12.0);
                 });
             if resp.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
@@ -1267,9 +1348,9 @@ fn drag_preview(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
             .px(10.0)
             .gap(8.0)
             .items_center()
-            .rounded(10.0)
-            .bg(t.surface)
-            .border(1.0, t.accent)
+            .rounded(8.0)
+            .bg(theme::toast_bg(t))
+            .border(1.0, theme::overlay(t, 0x22))
             .shadow(12.0, 5.0, t.shadow),
     )
     .children(|ui| {
@@ -1283,22 +1364,23 @@ pub(crate) fn status_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::T
         ui.request_repaint_after(Duration::from_millis(33));
         let phase = (ui.elapsed().as_millis() % 900) as f32 / 900.0;
         let accent = t.accent;
+        let bg = theme::toast_bg(t);
+        // 旧版启动中提示：右下角 28 px 胶囊 + 3 个脉动圆点（5 px）。
         ui.container(
             Style::row()
                 .absolute()
-                .bottom(16.0)
-                .right(16.0)
-                .h(30.0)
+                .bottom(10.0)
+                .right(12.0)
+                .h(28.0)
                 .px(10.0)
                 .gap(8.0)
                 .items_center()
-                .rounded(8.0)
-                .bg(t.surface)
-                .border(1.0, t.border_strong)
-                .shadow(10.0, 4.0, t.shadow),
+                .rounded(6.0)
+                .bg(bg)
+                .border(1.0, theme::overlay(t, 0x1C)),
         )
         .children(|ui| {
-            ui.canvas(20.0, 10.0).paint(move |p| {
+            ui.canvas(19.0, 10.0).paint(move |p| {
                 for i in 0..3 {
                     let ph = (phase + i as f32 / 3.0) % 1.0;
                     let wave = 0.5 - 0.5 * (ph * std::f32::consts::TAU).cos();
@@ -1309,7 +1391,7 @@ pub(crate) fn status_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::T
                     );
                 }
             });
-            ui.text(&status).text_size(11.5).font_medium();
+            ui.text(&status).text_size(11.5).text_color(t.foreground);
         });
         return;
     }
@@ -1335,42 +1417,41 @@ pub(crate) fn status_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::T
     } else {
         Color::hex(theme::SUCCESS)
     };
+    let bg = theme::toast_bg(t);
     ui.container(
         Style::row()
             .absolute()
-            .bottom(16.0)
-            .right(16.0)
-            .h(30.0)
+            .bottom(10.0)
+            .right(12.0)
+            .h(28.0)
             .px(10.0)
             .gap(6.0)
             .items_center()
-            .rounded(8.0)
-            .bg(t.surface)
-            .border(1.0, t.border_strong)
-            .shadow(10.0, 4.0, t.shadow),
+            .rounded(6.0)
+            .bg(bg)
+            .border(1.0, theme::overlay(t, 0x1C)),
     )
     .children(|ui| {
-        ui.canvas(6.0, 6.0).paint(move |p| {
-            p.rounded(Rect::new(0.0, 0.0, 6.0, 6.0), 3.0, color);
+        ui.canvas(5.0, 5.0).paint(move |p| {
+            p.rounded(Rect::new(0.0, 0.0, 5.0, 5.0), 2.5, color);
         });
         ui.text(&text).text_size(11.5).text_color(color);
     });
 }
 
 pub(crate) fn drop_overlay(ui: &mut Ui<'_>, t: &cpui::Theme) {
-    let bg = t.accent.alpha(0.16);
-    let border = t.accent.alpha(0.60);
-    let card_bg = t.surface;
+    let bg = t.accent.alpha(0.14);
+    let border = t.accent.alpha(0.63);
+    let card_bg = theme::toast_bg(t);
     let fg = t.foreground;
     let muted = t.muted_foreground;
-    let stops = theme::accent_stops();
     ui.container(
         Style::column()
             .absolute()
-            .inset(10.0)
+            .inset(0.0)
             .items_center()
             .justify_center()
-            .rounded(18.0)
+            .rounded(12.0)
             .bg(bg)
             .border(1.0, border),
     )
@@ -1383,12 +1464,26 @@ pub(crate) fn drop_overlay(ui: &mut Ui<'_>, t: &cpui::Theme) {
                 .py(20.0)
                 .rounded(14.0)
                 .bg(card_bg)
-                .border(1.0, t.border_strong),
+                .border(1.0, theme::overlay(t, 0x22)),
         )
         .children(|ui| {
-            let _ = stops;
-            soft_badge(ui, IconName::Archive, t.accent, 44.0);
-            ui.text("松开以安装扩展").text_size(14.0).font_semibold().text_color(fg);
+            ui.container(
+                Style::row()
+                    .size(44.0, 44.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(12.0)
+                    .bg(theme::tint(theme::ACCENT, 0x2A)),
+            )
+            .children(|ui| {
+                ui.icon(IconName::Archive)
+                    .size(22.0)
+                    .text_color(t.accent);
+            });
+            ui.text("松开以安装扩展")
+                .text_size(14.0)
+                .font_semibold()
+                .text_color(fg);
             ui.text("支持 .zip 安装包或 .dll 扩展文件")
                 .text_size(11.5)
                 .text_color(muted);
@@ -1415,12 +1510,10 @@ fn reposition_on_cursor_monitor(ui: &mut Ui<'_>) {
         let logical = (pt.x as f32 / scale, pt.y as f32 / scale);
         let target = monitors
             .iter()
-            .find(|m| {
-                ok && m.bounds.contains(logical.0, logical.1)
-            })
+            .find(|m| ok && m.bounds.contains(logical.0, logical.1))
             .or_else(|| monitors.iter().find(|m| m.primary))
             .or_else(|| monitors.first())
-            .copied();
+            .cloned();
         if let Some(monitor) = target {
             let area = monitor.work_area;
             let x = area.x + (area.w - w) / 2.0;
@@ -1429,5 +1522,3 @@ fn reposition_on_cursor_monitor(ui: &mut Ui<'_>) {
         }
     }
 }
-
-

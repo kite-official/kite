@@ -24,6 +24,7 @@
 | D15 | CLI / 环境变量 | `--no-hotkey` `--hidden`（`--tray`）`--version` `--help` `--wait-pid=`；`KITE_DATA_DIR` 等 | 旧 `KITE_TEST_MODE` 语义保留（见 D15） |
 | D16 | 版本号 | workspace `0.4.0`；`kite-sdk 0.2.0`；ABI v1 / CPUI 0.4.2 | — |
 | D17 | Phase 6（ABI v2 纯 C 协议） | 不在本轮执行（可选、独立分支） | 文档注明为后续工作 |
+| D18 | 视觉/布局回归旧版 Kite（试运行反馈） | 整窗 155° 海军蓝渐变卡片、旧搜索栏/网格/结果行/Toast/设置页头部与行样式；见下方 D18 | 分类 Tab 与浅色主题为新增，沿用旧视觉语言 |
 
 ---
 
@@ -100,7 +101,8 @@
   2. `ui.pointer()` 位移 > 6px 且 `ui.input().down` 仍为真 → `active=true`；渲染跟随指针的浮动预览与强调边框。
   3. 松手（`!down`）→ 用上一帧记录的 `fav_rects`（`Vec<(favorite_index, Rect)>`）命中指针所在格 → `move_favorite(from, to)` → 保存 `settings.favorites`（数据格式不变）→ `reload_home()` 保持光标在移动项。
 - **降级**：在首页对已收藏项右键 → 「收藏上移 / 收藏下移 / 取消收藏」，不依赖指针拖动也能排序。
-- 无限滚动：旧版 `ScrollHandle::on_scroll` 触底加载。新版在首页网格末尾显示「加载更多 · 还有 N 项」按钮；键盘/方向键把光标移到当前页末尾附近时也会自动 `load_more_home()`（每次 +48）。`ScrollHandle::scroll_to_item` 改为 `ui.scroll_into_view(&selected_response)`（结果列表）；首页分页保留当前滚动位置。
+- 无限滚动：旧版 `ScrollHandle::on_scroll` 在距底部 ≤ 140 px 时 `load_more_home()`。新版用 CPUI 的 `ui.scroll().children_with_response(...)` 取得滚动区域 `Response`，每帧读 `ui.scroll_metrics(&area)`：`max_offset() > 0 && max_offset - offset <= 140.0` 时自动 `load_more_home()`（阈值/页大小 48 与旧版一致）；因为没有 `on_scroll` 回调，改为每帧检查。`home_autoload_mark: Option<(offset, max_offset)>` 记录触发时的指标，避免 CPUI 滚动指标滞后一帧导致同一底部位置连续加载多页；首屏/切换查询/切 Tab 时清零。首页网格末尾仍保留「加载更多 · 还有 N 项」按钮兜底；`ScrollHandle::scroll_to_item` 改为 `ui.scroll_into_view(&selected_response)`（结果列表与首页网格选中格）。
+- 回归修复（v0.4.0 试运行反馈）：① 主页网格按方向键后 `scroll_to_cursor` 未在网格中调用 `ui.scroll_into_view`，导致滚动条不跟随 → 已在 `home_body` 对选中格调用 `scroll_into_view`，新增 `home_scroll` 诊断字段与离屏集成测试 `tests/home_scroll.rs`（用 `ctx.input.push_key(Key::Down)` / `ctx.input.scroll` 注入，断言 offset>0 且 48→96 自动翻页）；② 移除键盘路径里重复的 `load_more_home()` 调用，统一由滚动指标触底自动加载。
 - 真机拖动排序手感与指针捕获需用户确认；`kite-preview` 无法模拟指针拖动。
 
 ## D8. 计算器 / 剪贴板
@@ -131,6 +133,21 @@
 - **D15 CLI/env**：`--no-hotkey`、`--no-tray`（隔离测试不创建托盘图标，避免影响用户真实通知区域）、`--hidden`（别名 `--tray`）、`--show`、`--version`（单行 `kite 0.4.0 · cpui 0.4.2 · plugin-abi 1`）、`-h/--help`、`--wait-pid=N`。`KITE_TEST_MODE` 保留旧语义：跳过单实例守卫、不创建托盘、默认不注册热键（`KITE_TEST_HOTKEY` 可开启）、跳过启动时静默更新检查；`KITE_TEST_MODE` 下工作线程类任务仍按需运行。`KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX` 如上。热键错误/托盘错误在首次显示时以状态条呈现；热键错误也常驻「常规」页红字。
 - **D16 版本**：`[workspace.package] version` 0.3.8 → **0.4.0**（次版本升级，README 显著说明「扩展协议 v1（CPUI 0.4.2），不兼容旧 GPUI 扩展」）；`kite-sdk` 独立 semver 0.2.0；ABI `1`；CPUI `0.4.2` 精确。`update::current_version()` 取 `CARGO_PKG_VERSION` 自动跟随。
 - **D17 Phase 6**：ABI v2 纯 C 绘制协议为**可选项**，本轮未做；不创建独立分支，仅在 README/migration-map 列为后续工作。
+
+## D18. 视觉与布局回归旧版 Kite（v0.4.0 试运行反馈）
+
+用户反馈「界面布局样式都尽量保留之前的 kite 版本」后，对照 `main:crates/kite-launcher/src/{launcher.rs,theme.rs,input_element.rs}` 逐项恢复旧版视觉（截图见 `docs/screenshots/`）：
+
+- **主面板**：去掉 v0.4.0 初版自创的外边距 10 px、圆角 18 阴影卡片与左上品牌 logo；恢复旧版**整窗 155° 渐变卡片**（`theme::card_stops`：`#1B2135 → #0B0E17`，圆角 12，白 0x16 描边，`theme::overlay` 复刻旧 `theme::white(alpha)`），背景由 `ui.canvas(...).paint(|p| p.fill_gradient(...))` 在 CPU 上绘制。
+- **搜索栏**（旧 `render_search`）：pt 12 / px 12 / pb 8；46 px 高、圆角 8、白 0x08 填充 + 白 0x10 描边的搜索框，内含 17 px 搜索图标、**19 px** 输入（`ui.with_theme(theme.with_font_size(19.0))`）、22 px 圆角 6 的清空按钮（白 0x0A/悬停 0x1A）、`Alt` `Space` keycap（gap 4）、24 px 圆角 6 齿轮按钮（悬停白 0x12）。分类 Tab 是迁移新增项，采用旧设置标签 chips 的视觉（28 px 高、圆角 7、accent 0x26 填充 / 0x50 描边 / accent 文字）放在搜索栏下方，不改变旧搜索栏布局。
+- **首页网格**（旧 `render_home`）：列数 `floor((width - 24 + 8)/(112 + 8))`（780 px → 6 列）；格宽 112 px，pt 10 / pb 9 / px 4，列内居中 gap 7，圆角 10，选中填充 `#252D49`（旧选中渐变 `#2C3450→#1D2335` 的近似）+ accent 0x50 边框，悬停白 0x07；图标 44 px（真实图标圆角 9；SVG/glyph 使用 `icon_tile`：accent 0x26 填充 + 0x40 描边 + 0.56 倍图标）；标题 12 px medium 居中截断；整窗滚动区 px 12 / pb 10 / gap 8。去掉初版自创的收藏星标角标（收藏仍置顶）。空态恢复旧文案「主界面还是空的 / 在搜索结果中右键收藏，或使用过的应用和工具，都会出现在这里」（按分类过滤时显示对应分类文案）。
+- **结果列表**（旧 `render_body`）：去掉「搜索结果 · N / 按相关度排序」汇总行与底部提示栏；滚动区 px 10 / pb 10 / gap 2；行高 54、圆角 8、px 10 / gap 12、选中 `#252D49` + accent 0x50 边框 + 左侧 3×22 accent 指示条、悬停白 0x07；图标 36 px（真实图标 36、圆角 6）；标题 14.5 semibold、副标题 11.5 muted；分类 chip 高 20 / px 8 / 圆角 4 / 10.5 medium（计算器 tint accent 0x22，其余白 0x07 + `theme::dim` 文字）；选中行尾部 15 px 回车图标，未选中留 15 px 占位（恢复旧版无右箭头）。空态旧样式（52 px 圆角盒 + 搜索图标 +「没有找到「query」」）。
+- **Toast / 启动中提示**（旧 `render_toast`）：右下角 bottom 10 / right 12、高 28、圆角 6、底色 `#151B2B`（浅色为白）、白 0x1C 描边、11.5 px 文字；启动中 3 个 5 px 脉动圆点 +「正在启动 …」。右键菜单/拖拽预览同样换成小圆角 + `theme::toast_bg` + 白 alpha 描边。
+- **设置窗口**（旧 `render_settings_header/footer/general/about_row`）：整窗同款 155° 渐变卡片（圆角 12）；头部 h 66 pt 12 px 24 pb 8：标题「设置」16 semibold + 标签 chips「通用 / 扩展管理 N / 扩展商店」（h 28 px 12 圆角 7，active accent 0x26 + 0x50 边框）+「已顶置」chip + 28 px 圆角 6 的 pin/min/close 图标按钮（pin 激活 accent 0x2E/0x60，close 悬停 danger 0x30）；滚动区 px 20 / pb 12 / gap 8；「通用」页恢复旧版 58 px 行（圆角 8、白 0x05 填充 + 白 0x0C 描边、34 px `icon_tile`、13.5 semibold 标题 + 11.5 muted 副标题）：开机自动启动（整行可点 + 自绘 38×22 旧式开关）、全局呼出热键（keycap 组 + 24 px 小按钮「修改/取消」+「已注册 / 注册失败：… / 录制中…」状态文字，旧版为「已注册」成功态）、新增「外观」行（沿用 chip 风格）、「关于」行（34 px 渐变 Kite 标识 + `Kite v0.4.0 · CPUI 0.4.2 · 扩展协议 ABI v1` + 更新状态色 + 检查更新/下载并安装按钮 + 配置路径）；底部 h 36 提示栏：左 `Esc 返回搜索/取消录制`，右通知状态或「更改会自动保存」+ 始终显示的「重启 Kite」按钮。扩展管理/商店的搜索框与列表行也改为白 0x05 / 白 0x0C / 圆角 8 的旧配色。
+- **分离窗口**：同样整窗渐变卡片 + 旧式标题栏（Kite 标识 + 名称 + 关键字 +「已顶置」chip + pin/min/close）+ 查询输入行 + 圆角 8 的深色面板（`theme::panel_fill`）。
+- **扩展视图**（旧扩展头部 + `render_body` 扩展分支）：进入插件后顶部替换为旧版扩展标签 chip（图标 + 名称 + keyword + 关闭 ×）+ 右侧 `Esc 返回搜索` + 齿轮；其下是单行参数输入（对应旧 `ExtensionInputElement` 位置），下面是 12 px 内边距的插件绘制区（圆角 8、白 0x0C 描边、`#0D111C` 深色底）。
+- **Theme tokens**（`theme.rs` 重写）：深色 `background #0B0E17 / foreground #F3F5FB / muted_foreground #929BB2 / accent #7C9CFF / success #34D399 / warning #FBBF24 / danger #FB7185`，并提供 `overlay(t, alpha)`（深色=白 alpha，浅色=墨色 alpha）、`tint(hex, alpha)`、`dim(t)`、`card_stops/angle`、`panel_stops`、`toast_bg`、`accent_stops`、`brand_mark`；浅色主题为新增（保持同一套布局与 alpha 语义，白底纸感深蓝 accent `#4F6BED`）。字体/圆角基准 `font_size 13.5 / radius 8`。
+- **确认的取舍**：旧版只有深色主题，新设置项「外观（跟随系统/浅色/深色）」为迁移新增；分类 Tab 为迁移新增；`KITE_INSTANCE_SUFFIX` 等测试能力不可见。设置里的「开机自启」副标题沿用旧版「登录 Windows 后自动在托盘运行 Kite，不弹出窗口」文案；关于副标题改为描述 CPUI 而非 GPUI。
 
 ## 其它行为细节（保守沿用旧版）
 
