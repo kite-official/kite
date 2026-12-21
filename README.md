@@ -1,36 +1,39 @@
 # Kite
 
-Kite 是一个用 **Rust + GPUI** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入扩展关键字进入扩展提供的自定义原生界面。整个界面由 GPUI 直接通过 D3D11 绘制，**不使用 WebView**，常驻低占用。
+Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字 + 空格` 进入扩展提供的自定义界面。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
 
-官网：<https://kite-official.github.io/> · 扩展开发指南（GUIDE.md）：<https://kite-official.github.io/GUIDE.md>
+> **v0.4.0 扩展协议 v1（CPUI 0.4.2）——不兼容旧 GPUI 扩展！**
+> 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Lumen 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`lumen_plugin_*` 导出符号）。
 
-![Kite 主界面](https://kite-official.github.io/assets/hero-search.png)
+官网：<https://kite-official.github.io/> · 扩展开发指南（新版 ABI 文档更新中）：<https://kite-official.github.io/GUIDE.md>
+
+![Kite 主界面（CPUI 预览）](docs/screenshots/home-dark.png)
 
 <p align="center">
-  <img src="https://kite-official.github.io/assets/settings-general.png" width="49%" alt="设置 · 常规（可配置全局热键）" />
-  <img src="https://kite-official.github.io/assets/store.png" width="49%" alt="设置 · 扩展商店" />
+  <img src="docs/screenshots/home-light.png" width="49%" alt="浅色主题首页" />
+  <img src="docs/screenshots/results-dark.png" width="49%" alt="搜索结果" />
 </p>
 
 ## 功能
 
-- **全局唤起**：默认 `Alt + Space` 全局热键（`RegisterHotKey`），**可在 设置 → 常规 点击「修改」后直接按下新组合键替换**（支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键、方向键等；冲突会即时提示并自动回退），也可点击「取消」或按 `Esc` 放弃；失焦自动隐藏（设置页除外）；无边框圆角卡片，去掉系统阴影与边框，可拖动标题栏移动、拖动任意边缘缩放（`WM_NCHITTEST` 自定义描边，最小 480 × 360）。
-- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存于 `%APPDATA%\Kite\settings.json`。设置页以独立窗口打开（和 `Ctrl + D` 分离的扩展窗口一致：任务栏有入口，标题栏自带置顶 / 最小化 / 关闭按钮），切换到其他应用不会消失。
-- **图标**：开始菜单快捷方式与 UWP 应用通过 `SHGetFileInfoW` 提取真实图标（缓存为 PNG 交给 GPUI 渲染），系统设置 / 工具 / 内置命令使用内嵌 SVG 图标（`assets/icons/*.svg`），不再使用文字占位。
-- **异步独立启动**：启动应用、系统工具、打开文件位置、以管理员身份启动均在后台线程执行，不阻塞界面；启动期间面板保持可见并显示带脉动圆点的「正在启动 …」动效提示，启动成功后自动隐藏，失败时在面板内提示原因。启动统一交给系统 PowerShell 的 `Start-Process`（隐藏控制台窗口，与在资源管理器中双击走同一条 Shell 路径，完整保留快捷方式的目标 / 参数 / 工作目录，支持 `shell:AppsFolder` 商店应用、URI 协议与 `.cpl` / `.msc` 面板；管理员启动使用 `-Verb RunAs` 触发 UAC），被启动的应用独立运行，不作为 `kite.exe` 的子进程挂在进程树下，退出 Kite 也不影响已启动的应用。
-- **搜索**：开始菜单快捷方式、UWP/商店应用（`Get-StartApps`）、约 58 个常用 Windows 设置页（`ms-settings:`）、22 个系统工具、内置命令。应用列表会在启动时以及每次唤起面板（或关闭设置页返回）时于后台重新扫描，运行期间新安装的程序无需重启即可搜到。
-- **主界面网格与收藏**：空查询时展示主界面网格（仅图标 + 名称）：在搜索结果中右键即可「收藏 / 取消收藏」；收藏置顶并支持在主界面拖动图标手动调整顺序，其余按使用次数（次数相同按最近使用）排序，未使用过的条目按默认顺序排在后面，滚动到底自动加载下一页（无限向下滚动）。网格内支持方向键移动、回车启动，右键也可取消收藏或打开文件位置；收藏列表及手动顺序持久化在 `settings.json` 的 `favorites` 字段。
+- **全局唤起**：默认 `Alt + Space` 全局热键（`RegisterHotKey`，专用消息线程），**可在 设置 → 常规 点击「录制新热键」后直接按下新组合键替换**（支持 Ctrl / Alt / Shift / Win + 字母、数字、功能键、方向键等；冲突会即时提示并自动回退；也可点「取消」或按 `Esc` 放弃）；失焦自动隐藏（设置页除外）；无边框圆角卡片，拖动标题栏移动、拖动任意边缘缩放（最小 480 × 360，CPUI 原生 sizing frame）。
+- **托盘与设置**：系统托盘图标（左键呼出 / 右键菜单：显示、设置、退出）；点击窗口关闭按钮即退出进程；内置设置页可开关「开机自动启动」（写入 `HKCU\...\Run`，以 `--hidden` 静默驻留托盘），设置保存在 `%APPDATA%\Kite\settings.json`。设置页与 `Ctrl + D` 分离的扩展窗口都是 CPUI 真实独立窗口：任务栏有入口，自绘标题栏带置顶 / 最小化 / 关闭按钮，切换到其他应用不会消失。
+- **图标**：开始菜单快捷方式与 UWP 应用通过 `SHGetFileInfoW` / `SHGetImageList` 提取真实图标（DIB → RGBA → `cpui::Bitmap`），系统设置 / 工具 / 内置命令使用 `kite-core` 的图标名映射到 CPUI 内置矢量图标（`Theme` 深浅双色自动适配），不再使用文字占位。
+- **异步独立启动**：启动应用、系统工具、打开文件位置、以管理员身份启动均在后台线程执行，不阻塞界面；启动期间面板保持可见并显示带脉动圆点的「正在启动 …」动效提示，启动成功后自动隐藏，失败时在面板内提示原因。启动统一交给系统 PowerShell 的 `Start-Process`（隐藏控制台窗口，与在资源管理器中双击走同一条 Shell 路径，完整保留快捷方式的目标 / 参数 / 工作目录，支持 `shell:AppsFolder` 商店应用、URI 协议与 `.cpl` / `.msc` 面板；管理员启动使用 `-Verb RunAs` 触发 UAC）。
+- **搜索**：开始菜单快捷方式、UWP/商店应用（`Get-StartApps`）、约 58 个常用 Windows 设置页（`ms-settings:`）、22 个系统工具、内置命令与扩展。应用列表会在启动时以及每次唤起面板（或关闭设置页）时于后台重新扫描，运行期间新安装的程序无需重启即可搜到。
+- **主界面网格与收藏**：空查询时展示主界面网格（仅图标 + 名称）：在搜索结果中右键即可「收藏 / 取消收藏」；收藏置顶并支持在主界面拖动图标手动调整顺序（拖拽预览 + 右键菜单「收藏上移 / 收藏下移 / 取消收藏」降级），其余按使用次数（次数相同按最近使用）排序，未使用过的条目按默认顺序排在后面，滚动到底部自动 / 点击「加载更多」加载下一页（每页 48 项）。网格内支持方向键移动、回车启动，右键也可取消收藏或打开文件位置；收藏列表及手动顺序持久化在 `settings.json` 的 `favorites` 字段。
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
-- **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换。
-- **原生扩展系统**：扩展是 Rust 编写的原生 GPUI 界面，编译为 DLL 由启动器加载；扩展可自定义唤起关键字，搜索到扩展项后按 **回车** 才加载其自定义视图（`HostView`），显示任意自定义 UI（canvas 自绘、定时任务、点击交互、剪贴板等）。除扩展商店外，也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示。
-- **独立窗口**：扩展打开后可随时按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；置顶状态由宿主通过 `WS_EX_TOPMOST` 独立控制，不依赖启动器窗口。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开：任务栏显示入口、使用普通窗口层级（非置顶，可按需置顶），切到资源管理器等其他应用时保持打开，方便直接拖入扩展文件。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`，在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。扩展商店标题栏常驻「复制开发提示词」入口，搜索无结果时也会提供一键复制入口，复制托管在官网的 [GUIDE.md](https://kite-official.github.io/GUIDE.md) 配套提示词并粘贴给任意 AI Agent，即可按照指引开发自己的扩展。
-- **官方扩展**（均已发布，可直接从商店安装）：
-  - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟（25 分钟专注 + 休息，环形进度 canvas、快捷键预设、复制进度、提示音）；
-  - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控（CPU / 内存 / 磁盘 / 网络 / 进程 Top 列表，可暂停、复制报告）；
-  - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — `json` JSON 编辑器（格式化、折叠、去注释、压缩复制、转 XML / TypeScript、JS 路径过滤）；
-  - [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）；
-  - [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 色彩编码转换与查看器，同时是创建新扩展的**模板仓库**。
+- **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换（也可点击搜索框下方的分类标签）；空查询网格同样按分类过滤。
+- **原生扩展系统（Lumen ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。键入 `关键字 + 空格` 时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 删掉关键字 / 隐藏面板时调用 `destroy`；插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
+- **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；分离窗口可继续输入扩展查询参数。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`lumen_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
+- **官方扩展**（独立仓库，**需迁移到 ABI v1 后重新发布**；当前商店中的旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级）：
+  - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟；
+  - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控；
+  - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — `json` JSON 编辑器；
+  - [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手；
+  - [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 颜色转换与查看器，也是扩展模板仓库。
 
 ## 下载与安装
 
@@ -51,62 +54,138 @@ LICENSE
 
 ### 更新
 
-Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-official/kite/releases) 是否有新版本；也可以在 **设置 → 常规 → 关于** 点击「检查更新」。发现新版本后点击「下载并安装 vX.Y.Z」，Kite 会下载 `KiteSetup-<版本>.exe` 并静默运行（自动关闭当前实例、替换文件、安装完成后重新启动）。
+Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-official/kite/releases) 是否有新版本；也可以在 **设置 → 常规 → 关于与更新** 点击「检查更新」。发现新版本后点击「下载并安装」，Kite 会下载 `KiteSetup-<版本>.exe` 并静默运行（自动关闭当前实例、替换文件、安装完成后重新启动）。
 
-> 扩展 DLL 与启动器必须在同一构建环境（同一 rustc、同一依赖与 profile）编译，框架会校验扩展的 ABI 版本。请从 CI 发布会话配对下载启动器与扩展；不要把本机自编译的 DLL 与 Release 启动器混用。
+### 命令行与环境变量
+
+| 参数 / 环境变量 | 作用 |
+| --- | --- |
+| `--hidden`（别名 `--tray`） | 启动后不显示主面板，驻留托盘等待热键（开机自启用） |
+| `--show` | 启动后显示主面板（默认） |
+| `--no-hotkey` | 不注册全局热键（排查冲突 / 隔离测试） |
+| `--no-tray` | 不创建托盘图标（隔离测试用） |
+| `--version` / `-V` | 打印 `kite 0.4.0 · cpui 0.4.2 · plugin-abi 1` 后退出 |
+| `--help` / `-h` | 帮助 |
+| `--wait-pid=N` | 等待 PID N 退出后再启动（重启替换用） |
+| `KITE_DATA_DIR` | 配置与数据目录（`settings.json`、`usage.json`、`panic.log`、`extensions/`）；默认 `%APPDATA%\Kite` |
+| `KITE_EXTENSIONS_DIR` | 优先扫描的扩展 DLL 目录 |
+| `KITE_PLUGIN_DIR` | 覆盖扩展发现目录（测试用，仅扫描该目录） |
+| `KITE_INSTANCE_SUFFIX` | 给单实例互斥量 / 唤醒事件名追加 `-<后缀>`（自动化测试隔离用，不改默认名字） |
+| `KITE_TEST_MODE` | 测试模式：跳过单实例守卫、不创建托盘、默认不注册热键（`KITE_TEST_HOTKEY` 可开启）、跳过启动静默更新检查 |
 
 ## 使用
 
 | 操作 | 说明 |
 | --- | --- |
-| `Alt + Space`（可配置） | 唤起 / 隐藏面板；在 **设置 → 常规** 点击热键旁的「修改」可录制新的全局组合键 |
-| 输入文字 | 搜索应用、设置、扩展；或输入算式实时计算 |
-| 输入扩展关键字 | 安装扩展后输入其关键字，例如 `mon` 系统监控、`timer` 番茄钟、`json` JSON 编辑器、`color` 色彩转换；扩展项排在最前，按 `Enter` 进入 |
-| `↑` / `↓` | 选择结果 |
+| `Alt + Space`（可配置） | 唤起 / 隐藏面板；在 **设置 → 常规** 点击「录制新热键」可录制新的全局组合键 |
+| 输入文字 | 搜索应用、设置、扩展；或输入算式实时计算；中文输入法 / 选区 / Ctrl+A/V/C/X 均由 CPUI 输入框提供 |
+| 输入扩展关键字 | 安装扩展后输入 `关键字 + 空格`，例如 `mon ` 系统监控、`timer ` 番茄钟、`json ` JSON 编辑器、`hello ` 示例扩展 |
+| `↑` / `↓`（空查询网格支持 `←` `→`） | 选择条目 / 结果 |
 | `Enter` | 打开选中项 / 进入扩展自定义界面；计算器模式下复制结果 |
-| `Tab` / `Shift + Tab` | 切换分类筛选 |
-| `Esc` | 关闭设置窗口回到搜索面板；扩展内返回搜索；搜索态隐藏面板 |
-| 扩展内 `Backspace` | 删除关键字字符并退出扩展 |
-| `Ctrl + D` | 扩展激活时将其分离为独立窗口（独立窗口内可置顶 / 最小化 / 关闭） |
-| 拖动标题栏 / 拖动窗口边缘 | 移动窗口 / 调整窗口大小 |
-| 拖入 `.zip` / `.dll` | 从资源管理器拖入 Kite 主窗口或独立设置窗口，安装本地扩展 |
-| 右上角齿轮 | 以独立窗口打开设置（标题栏可置顶 / 最小化 / 关闭） |
+| `Tab` / `Shift + Tab` | 切换分类筛选：全部 / 应用 / 工具 / 设置 / 扩展 |
+| `Esc` | 关闭扩展返回搜索；清除查询；键盘焦点在面板且查询为空时隐藏面板；在设置 / 分离窗口中关闭该窗口 |
+| 扩展内 `Backspace` | 编辑 `关键字 参数` 查询文本；删掉关键字即退出并销毁扩展 |
+| `Ctrl + D` | 扩展激活时将其分离为独立窗口（窗口内可置顶 / 最小化 / 关闭） |
+| 拖动设置 / 分离窗口标题栏、拖动窗口边缘 | 移动窗口 / 调整窗口大小 |
+| 拖入 `.zip` / `.dll` | 从资源管理器拖入主窗口或设置窗口，安装本地扩展 |
+| 右上角齿轮 | 打开独立设置窗口（标题栏可置顶 / 最小化 / 关闭） |
 
-若配置的全局热键已被其他程序占用，设置页热键一行会显示黄色提示（程序仍会启动并显示面板，便于排查或在设置页直接修改快捷键）。托盘右键菜单可完全退出进程；点击窗口关闭按钮直接退出。
+若配置的全局热键已被其他程序占用，设置页热键一行会显示红色提示（程序仍会启动并显示面板，便于排查或在设置页直接修改快捷键）。托盘右键菜单可完全退出进程；关闭主窗口也会退出。
 
-### 更多截图
+## 截图（`kite-preview` 离屏渲染，随仓库提交）
 
-| 扩展商店无结果提示 | JSON 编辑器与独立窗口 |
+| 状态 | 截图 |
 | --- | --- |
-| ![扩展商店空结果](https://kite-official.github.io/assets/store-empty.png) | ![JSON 编辑器](https://kite-official.github.io/assets/json-editor.png) |
+| 默认空查询网格（深色 / 浅色） | [home-dark.png](docs/screenshots/home-dark.png)、[home-light.png](docs/screenshots/home-light.png) |
+| 搜索 + 中文 / 英文 / 拼音首字母 / 多词 | [results-dark.png](docs/screenshots/results-dark.png)、[results-english.png](docs/screenshots/results-english.png)、[results-pinyin.png](docs/screenshots/results-pinyin.png)、[results-multiword.png](docs/screenshots/results-multiword.png) |
+| 内置计算器 `12*(3+4)+2` | [calculator.png](docs/screenshots/calculator.png) |
+| 分类筛选 Tab（全部→应用/工具/设置/扩展） | [tab-apps.png](docs/screenshots/tab-apps.png)、[tab-tools.png](docs/screenshots/tab-tools.png)、[tab-settings.png](docs/screenshots/tab-settings.png)、[tab-ext.png](docs/screenshots/tab-ext.png) |
+| 设置页三个分区（常规含浅色） | [settings-general.png](docs/screenshots/settings-general.png)、[settings-general-light.png](docs/screenshots/settings-general-light.png)、[settings-installed.png](docs/screenshots/settings-installed.png)、[settings-market.png](docs/screenshots/settings-market.png) |
+| 扩展激活页 / 旧协议提示 / 插件 panic 错误页 | [plugin-hello.png](docs/screenshots/plugin-hello.png)、[plugin-legacy-error.png](docs/screenshots/plugin-legacy-error.png)、[plugin-panic-error.png](docs/screenshots/plugin-panic-error.png) |
+| 无结果空态 / 选中第 8 行滚动 | [empty.png](docs/screenshots/empty.png)、[results-selected8.png](docs/screenshots/results-selected8.png) |
 
-| 色彩转换 | 系统监控 | 番茄钟 |
-| --- | --- | --- |
-| ![色彩转换](https://kite-official.github.io/assets/color.png) | ![系统监控](https://kite-official.github.io/assets/monitor.png) | ![番茄钟](https://kite-official.github.io/assets/focus.png) |
+> 所有截图都是 `kite-preview` 用 CPUI 软件渲染离屏输出（BMP 原图 + 供 README 展示的 PNG 预览），不含真实桌面截图。
 
-更多界面与截图见官网 <https://kite-official.github.io/>。
+## 架构
+
+```text
+crates/
+  kite-core/       核心层（零 UI 依赖）：搜索 / 拼音 / 计算器 / 使用频率 / 设置数据 /
+                   开始菜单索引 / UWP / 启动 / 收藏排序（cargo test -p kite-core 全绿）
+  kite-launcher/   启动器：
+    src/main.rs        CLI / 单实例互斥 + 命名事件唤醒 / 热键与托盘线程 / panic.log
+    src/lib.rs         库入口（二进制与 kite-preview 共用）
+    src/launcher.rs    LauncherApp 状态机 + 事件处理 + 搜索/扩展/商店/更新/启动逻辑
+    src/ui.rs          主面板立即模式 UI（搜索框、分类 Tab、首页网格、结果列表、
+                       计算器、插件区域、右键菜单、拖放覆盖层、启动/通知状态条）
+    src/ui_settings.rs 设置窗口（常规 / 扩展管理 / 扩展商店）+ 分离扩展窗口 UI
+    src/plugins.rs     Lumen ABI v1 PluginHost（libloading、HostBridge、旧协议识别）
+    src/icons.rs       Shell 图标提取 → cpui::Bitmap；assets/kite.ico 托盘图标
+    src/assets.rs      旧 SVG 名称 → cpui::IconName 映射
+    src/theme.rs       CPUI 深浅双主题 + 语义色 + 品牌标识自绘
+    src/sys.rs         单实例互斥 & 命名事件
+    src/hotkey.rs      全局热键解析 / 录制映射 / 冲突检测 / 重注册
+    src/tray.rs        托盘图标 Win32 线程
+    src/main.rs        CLI（--hidden/--no-hotkey/--no-tray/--version/--wait-pid=）
+                       / 单实例互斥 + 命名事件 / 托盘 / panic.log
+    src/settings.rs    settings.json（向后兼容）+ HKCU Run 开机自启
+    src/market.rs      GitHub topic:kite-ext 商店客户端 & 安装器（WinHTTP）
+    src/update.rs      自更新检查 / 下载 / 运行安装程序
+    src/bin/kite-preview.rs  离屏预览工具（CPUI Offscreen → BMP）
+  kite-sdk/         扩展 SDK 0.2.0（Lumen 插件 ABI v1）：Plugin trait / export_plugin! /
+                    HostApi / PluginCtx / FfiStr / PluginManifest / catch_unwind
+examples/
+  hello-plugin/     新 ABI 最小示例（hello 关键字，按钮/复制/打开链接/关闭/panic 演示）
+  legacy-extension/ 旧 GPUI 协议测试夹具（仅导出 kite_extension_entry_v1）
+assets/icons/*.svg  保留作图标来源参考（不再嵌入；CPUI 使用内置矢量图标）
+docs/migration-map.md        迁移前现状映射（旧 Launcher 状态字段 / 界面区块 / 依赖点）
+docs/migration-decisions.md  迁移决策记录（多窗口 / Tab / 图标 / 拖拽 / ABI …）
+scripts/isolated_run_test.py 私有桌面冒烟测试（CreateDesktopW + SW_HIDE）
+```
+
+**渲染**：`cpui::run_in_background(Options::new("Kite").themes(light, dark).appearance(..).locale(Locale::zh_cn()), app)`；App 只有一个 `LauncherApp`，`update()` 处理消息并操作 `AppControl`，`ui()` 按 `ui.window()` 分别绘制主面板 / 设置 / 分离扩展窗口。无 GPUI、无 D3D11、无着色器、无 WebView。
+
+**扩展 ABI v1 速览**（与 Lumen 一致，沿用 `lumen_plugin_*` 符号）：
+
+- 导出：`lumen_plugin_abi_version() -> u32`、`lumen_plugin_cpui_version() -> FfiStr`、`lumen_plugin_manifest() -> *const PluginManifest`、`lumen_plugin_create(host) -> *mut c_void`、`lumen_plugin_render(inst, ui, query_ptr, query_len) -> u32`（0 ok / 1 panic / 2 invalid）、`lumen_plugin_destroy(inst)`。
+- `ABI_VERSION = 1`，`CPUI_VERSION = "0.4.2"`：加载时精确校验 ABI 与 CPUI 版本，不匹配拒绝加载并给出明确错误。
+- 跨边界只有 `#[repr(C)]` 数据（`FfiStr { ptr, len }`、`u32`、函数指针）；唯一的 Rust 类型是仅在该次 `render` 期间有效的 `&mut cpui::Ui` 不透明指针。
+- 宿主回调只入队（`HostBridge`）：`CopyText / OpenUrl / Notify / SetQuery / ClosePlugin / Hide`，`render` 返回后由宿主 drain 执行；`OpenUrl` 仅放行 `http://` / `https://` / `mailto:`。
+- SDK 内部 `catch_unwind` 隔离 panic；宿主按返回码显示错误页并销毁实例。
+
+**新旧对照**（详见 `crates/kite-sdk/README.md`）：
+
+| 旧 GPUI SDK | 新 Lumen ABI v1 |
+| --- | --- |
+| `kite_extension_entry_v1` + `_input/_caret/_mouse_v1` | `lumen_plugin_abi_version/cpui_version/manifest/create/render/destroy` |
+| `ExtensionDescriptor` / 多 `commands(keyword,keywords)` | `PluginManifest` / `Plugin` 常量 `ID NAME KEYWORD DESCRIPTION VERSION` |
+| `KiteStr` | `FfiStr` |
+| `HostHandle` / `HostCtx` | `HostApi` / `PluginCtx` |
+| `Extension::new(cx, host)` | `Plugin::new(&HostApi)` |
+| `Extension::render(window, cx) -> AnyElement` | `Plugin::ui(&mut cpui::Ui, &mut PluginCtx)` |
+| `export_extension!` | `export_plugin!` |
 
 ## 从源码构建
 
 前置条件：
 
-- Rust（stable），本仓库默认不绑定特定工具链；本机开发时用 `RUSTUP_TOOLCHAIN` 指定即可；
+- Rust（stable），本仓库默认不绑定特定工具链；
 - Windows 上推荐 MSVC 工具链 + Visual Studio C++ Build Tools + Windows SDK；
-- 无 MSVC 环境时可用 `stable-x86_64-pc-windows-gnu`（需要 64 位 MinGW-w64 gcc 在 `PATH` 中）。
+- CPUI 0.4.2 为纯 CPU 渲染，**不需要** `fxc.exe`、D3D 着色器编译或 GPU 驱动（旧版的 `GPUI_SHADERS_DIR` / `assets/shaders/*.cso` / `tools/compile_shaders.py` 已全部删除）。
 
 ```powershell
 # 常用命令（Windows PowerShell / bash 均可）
-cargo test -p kite-core
-cargo build --release --workspace
-```
+cargo test --workspace            # kite-core + launcher + sdk（含 doctest）
+cargo build --release --workspace # 产物：target/release/kite.exe（本机 CARGO_TARGET_DIR 可另行指定）
 
-> 本仓库按当前开发机环境在 `.cargo/config.toml` 中通过 `GPUI_SHADERS_DIR = assets/shaders` 使用预编译的 GPUI 着色器（16 个 `.cso`，随仓库提交），因此**不需要安装 Windows SDK 的 `fxc.exe`**。这些 `.cso` 由 `tools/compile_shaders.py` 调用系统 `d3dcompiler_47.dll` 生成，仅在升级 GPUI 且其 `shaders.hlsl` 变化时才需要重新运行：
->
-> ```powershell
-> python tools/compile_shaders.py
-> ```
->
-> 若本机装有 Windows SDK，也可以删除 `.cargo/config.toml` 中的 `GPUI_SHADERS_DIR`，让 `gpui_renderer_d3d11` 的 `build.rs` 用 `fxc.exe` 现场编译。
+# 离屏预览（不需要桌面 / 窗口 / 输入注入，可在任何会话运行）
+cargo run -p kite-launcher --bin kite-preview -- out.bmp --query jsq
+cargo run -p kite-launcher --bin kite-preview -- out.bmp --settings --settings-tab market
+cargo run -p kite-launcher --bin kite-preview -- out.bmp --ext-keyword hello
+#   [--query <text>] [--settings] [--settings-tab general|installed|market]
+#   [--tab all|apps|tools|settings|ext] [--light] [--selected N] [--scale F] [--frames N]
+#   [--ext-keyword <kw>]   扩展 DLL 目录通过 KITE_PLUGIN_DIR 或 KITE_EXTENSIONS_DIR 指定
+```
 
 打包发布包（在 `dist/` 生成 zip 与解压目录）：
 
@@ -118,105 +197,74 @@ python tools/package.py `
 
 发布包只含启动器本身，扩展全部外置、通过扩展商店安装。
 
+### 测试与验证
+
+- `cargo test --workspace`：`kite-core` 21 个既有单测全部保留通过；`kite-launcher` 的 hotkey/market/update 既有单测 + 新增 launcher 纯逻辑单测（分类 Tab 循环与过滤映射、插件关键字前缀规则、星标计数、收藏规则等）；`kite-sdk` 单测 + doctest。
+- `kite-preview`：见上；`docs/screenshots/` 中的图片即由它输出（BMP 原图 + PNG 预览）。
+- `scripts/isolated_run_test.py`（照 Lumen 模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
+  ```powershell
+  python scripts/isolated_run_test.py --exe D:\path\to\kite.exe
+  ```
+- 不做的自动化：真实桌面键盘/鼠标注入、全屏截图、把测试窗口显示给用户。真实热键 `Alt+Space`、剪贴板实际写入、`ShellExecuteW` 启动外部程序、UAC、真实拖拽与多窗口任务栏行为列为**待用户真机确认**（详见 `docs/migration-decisions.md`）。
+
 ### CI
 
 - `.github/workflows/build.yml` 调用独立仓库 [kite-build-actions](https://github.com/kite-official/kite-build-actions) 的可复用工作流 `build-launcher.yml`。
 - 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip`。
-- 开启 `build_setup: true` 后，CI 会用 Inno Setup 6 编译 `installer/kite.iss`，产出 `KiteSetup-<版本>.exe`（`kite-setup` 工件，标签构建时同样作为 Release 资产发布）；图标由 `python tools/make_ico.py assets/icon.png dist/kite.ico` 生成。
-- CI 固定使用 `1.100.0-x86_64-pc-windows-msvc` 工具链，与扩展构建工作流保持一致，保证 ABI 匹配。
+- 开启 `build_setup: true` 后 CI 用 Inno Setup 6 编译 `installer/kite.iss`，产出 `KiteSetup-<版本>.exe`。
+- 构建不再需要任何着色器步骤；工具链与扩展构建流仍保持固定策略（旧的 GPUI 扩展构建工作流已不适用，新 ABI 扩展见 `examples/hello-plugin`）。
 
 ## 开发扩展
 
-> **借助任意 AI Agent 快速开发**：官网托管了一份面向 Agent 的完整开发指南 [GUIDE.md](https://kite-official.github.io/GUIDE.md)（源文件 [`GUIDE.md`](https://github.com/kite-official/kite-official.github.io/blob/main/GUIDE.md)），涵盖模板仓库创建、`Extension` trait 与 `export_extension!` 写法、`kite-sdk` API、鼠标/键盘事件转发、本地联调、GitHub Actions 构建发布以及上架扩展商店的完整流程。把它交给 Claude Code、Codex、Cursor、WorkBuddy 等任意 Agent 即可从零完成一个扩展。
->
-> 官网开发区块和扩展商店（标题栏按钮与搜索无结果提示）都提供「复制提示词」按钮，点击后会把下面这段提示词复制到剪贴板，粘贴给 Agent 并替换需求占位即可：
->
-> ```text
-> 根据 https://kite-official.github.io/GUIDE.md 指引，开发一款 kite 插件，需求如下。
-> <你的需求写这里>
-> ```
+> **先看** [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md)：ABI 符号表、`Plugin` trait / `export_plugin!` 示例、`PluginCtx` 服务、生命周期、panic 隔离、版本校验、新旧对照与迁移步骤。完整可运行示例：[`examples/hello-plugin`](examples/hello-plugin)。
 
-### 从模板开始
+最小扩展（独立 `cdylib` crate，依赖 `kite-sdk = { path = "…/crates/kite-sdk" }` 与 `cpui = "=0.4.2"`）：
 
-1. 打开模板仓库 [kite-official/kite-ext-color](https://github.com/kite-official/kite-ext-color)，点击 **Use this template** 创建你自己的仓库；
-2. 修改 `Cargo.toml` 的包名（决定 DLL 文件名，例如 `kite-ext-color` → `kite_ext_color.dll`）；
-3. 修改 `src/lib.rs`：实现 `Extension` trait（`new` + `render`），在 `export_extension!` 里声明 `id`、`name`、`icon`、`accent` 和命令的 `keyword` / `keywords` / `title` 等；`icon` 现在推荐填内嵌 SVG 资源路径（如 `icons/palette.svg`、`icons/timer.svg`、`icons/monitor.svg`），启动器会以对应强调色绘制，填单个字符则退化为文字字形图标；
-4. 推送代码或标签 `v*`，仓库自带的 `.github/workflows/release.yml` 会调用 `kite-build-actions` 的 `build-extension.yml`：
-   - 检出指定 `kite_ref` 的 Kite 工作区（与你要搭配的启动器版本一致）；
-   - 把你的仓库拷入 `kite/extensions/ext-under-test`；
-   - 用固定工具链执行测试、编译 `cdylib`，打包 `<包名>-windows-x64.zip`（内含 DLL）；
-   - 上传 Actions 工件，标签触发时创建 GitHub Release 并附带 zip。
+```rust
+use cpui::Ui;
+use kite_sdk::{export_plugin, HostApi, Plugin, PluginCtx};
 
-自己使用：在 Kite 的 **设置 → 扩展商店** 里搜索仓库（需要给仓库打上 `kite-ext` topic）并点击「安装」，或把扩展 Release 的 zip / DLL 直接拖入 Kite 窗口（也可下载扩展 Release 的 zip 后把 DLL 放进 `%APPDATA%\Kite\extensions`）；重启 Kite 后输入扩展关键字，扩展项会排在最前，按回车进入其自定义界面；在扩展界面内按 `Ctrl + D` 可分离为独立窗口。
+struct Hello;
 
-### SDK 能力概览
+impl Plugin for Hello {
+    const ID: &'static str = "hello";
+    const NAME: &'static str = "Hello 示例";
+    const KEYWORD: &'static str = "hello";
+    const DESCRIPTION: &'static str = "Kite CPUI 示例扩展";
 
-`kite-sdk`（`crates/kite-sdk`）提供：
+    fn new(_host: &HostApi) -> Self { Self }
 
-- `Extension` trait：`fn new(cx, host) -> Self`、`fn render(&mut self, window, cx) -> impl IntoElement`；
-- `export_extension!` 宏：导出 `ExtensionDescriptor` 与 `kite_extension_entry_v1` 入口；
-- `ExtensionHost`：`keyword()`、`args()`、`notify(cx)`（请求宿主重绘）、`close(cx)`（返回搜索；在独立窗口中则关闭该窗口）、`copy_to_clipboard(cx, text)`；宿主也可用 `HostView::set_on_close` 覆盖关闭行为（`Ctrl + D` 分离窗口即用此把 `close()` 接到窗口关闭）；
-- `kite_sdk::gpui` 与 `prelude`：SDK 内置带补丁的 `gpui 0.3.0`（`crates/kite-sdk/gpui`，新增 `App::element_arena_handle` 解决扩展 DLL 元素 arena 泄漏，以及 `App::active_drag_is` 供宿主判断外部文件拖拽状态），扩展只需依赖 `kite-sdk` 一个 crate，不需要单独声明 `gpui`，在代码里通过 `kite_sdk::gpui::...` 或 `use kite_sdk::prelude::*;` 直接写 GPUI 风格代码。
+    fn ui(&mut self, ui: &mut Ui<'_>, ctx: &mut PluginCtx<'_>) {
+        ui.heading(format_args!("Hello, {}", ctx.query()));
+        if ui.button("复制问候").primary().clicked() {
+            ctx.copy_text("Hello from Kite");
+        }
+    }
+}
 
-图标约定：`assets/icons/` 下的 SVG 都通过 `assets.rs` 内嵌进启动器，可在设置项 / 工具 / 扩展声明中直接引用，例如 `icons/settings.svg`、`icons/wifi.svg`、`icons/palette.svg`（完整列表见 `assets/icons/`，可用名称另见 `crates/kite-launcher/src/assets.rs`）。
-
-扩展是完整的 GPUI 实体：可以使用 `canvas` 自绘、`cx.spawn` 异步任务（`cx.background_executor().timer(...)`）、`on_click` / `on_hover`、滚动容器等。当前宿主独占搜索框的键盘焦点，因此依赖文本输入的组件暂不能在扩展内获得键入；鼠标交互控件不受影响。
-
-> 版本与 ABI 说明：`kite-sdk` 使用独立 semver（当前 `0.1.x`），不跟随 Kite 启动器版本；Kite 频繁发版只要未改动 SDK/ABI 就保持同一 SDK 版本。ABI 兼容规则为「主版本相同且扩展次版本不高于启动器次版本」，补丁版本与向后兼容的次版本新增不要求扩展重编；但扩展 DLL 与启动器仍通过 Rust 类型（`AnyElement`、callback）直接交互，没有完全稳定的跨编译器 ABI，因此同一 ABI 线内启动器保持固定的 gpui/工具链/Cargo profile，破坏性变更会提升 ABI 主版本。请通过 Actions 构建（工作流会把扩展放入与启动器完全相同的 Cargo 工作区），或本地把扩展目录放到 Kite 仓库的 `extensions/` 下一起构建。
-
-### 本地联调（可选）
-
-```powershell
-# 在 kite 仓库同级放置你的扩展，例如:
-#   kite\extensions\kite-ext-color\...
-cargo build -p kite-launcher -p kite-ext-color
-# 运行 kite\target\debug 或 release 下的 kite.exe（与扩展 DLL 同目录/位于 extensions 下）
+export_plugin!(Hello);
 ```
 
-本地构建时，启动器会从 `target/<profile>/kite_ext_*.dll` 或 `target/<profile>/extensions/*.dll` 自动发现扩展。
+构建后得到 `kite_ext_hello.dll`，放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级 `extensions/`，或用 `KITE_PLUGIN_DIR` 指向它，然后在 Kite 输入 `hello ` 即可进入扩展界面。`examples/legacy-extension` 是旧 GPUI 协议测试夹具，用于验证宿主对旧 DLL 的明确不兼容提示。
 
-## 仓库结构
+> 注意：`crates/kite-sdk/README.md` 与 `docs/migration-decisions.md` 是本轮 ABI 的权威说明；官网 `GUIDE.md` 的旧版 GPUI 内容将另行更新。`extensions/kite-ext-*` 是独立 git 仓库，本轮未迁移、未提交。
 
-> 官网、GUIDE.md 与截图托管在独立仓库 [`kite-official/kite-official.github.io`](https://github.com/kite-official/kite-official.github.io)：<https://kite-official.github.io/>
+## 已知限制与待真机确认
 
-```text
-crates/
-  kite-core/      无 UI 依赖的核心：搜索与排序、拼音、计算器、设置/工具数据、
-                  开始菜单索引、UWP 应用、使用统计、启动动作
-  kite-sdk/       扩展 SDK（独立版本 0.1.x）：Extension trait、export_extension! 宏、HostView ABI、ExtensionHost；
-                  gpui/ 为内置的带补丁 gpui 0.3.0，扩展只依赖 kite-sdk 即可写 GPUI 代码
-  kite-launcher/  启动器 GUI（基于 gpui 0.3.0）：窗口、搜索输入（InputElement）、
-                  结果列表、扩展宿主、热键、插件加载、主题；
-                  另含设置页（settings.rs）、托盘（tray.rs）、Win32 窗口增强
-                  （hitkit.rs：无边框缩放 / 拖动 / 置顶 / 窗口图标 / 零边框
-                  WM_NCCALCSIZE）、真实图标提取（icons.rs）、独立窗口（detached.rs）、
-                  GitHub 扩展市场（market.rs）、更新检查与安装（update.rs）
-assets/
-  icons/         内嵌 SVG 图标（应用设置 / 系统工具 / 扩展 / 窗口按钮）
-  icon.png       应用图标（窗口 / 任务栏 / 托盘，64×64 PNG）
-  kite.ico       由 icon.png 生成的多尺寸图标，build.rs 会把它嵌入 kite.exe 的 PE 资源
-                 （开始菜单 / 桌面快捷方式、资源管理器与任务栏使用内嵌图标）
-  shaders/       预编译的 GPUI D3D11 着色器（.cso）
-tools/
-  compile_shaders.py  用系统 d3dcompiler_47.dll 预编译着色器
-  package.py          组装 Windows 发布 zip
-  make_ico.py         把 assets/icon.png 转成多尺寸 Windows .ico（仅标准库）
-installer/
-  kite.iss            Inno Setup 安装脚本（当前用户安装、可选开机自启 / 桌面快捷方式）
-.github/workflows/build.yml  调用 kite-build-actions 构建/发布
-```
+- **旧 GPUI 扩展不兼容**：必须用 `kite-sdk 0.2` 按 ABI v1 重写并重新发布，宿主会明确提示。
+- **同时只有一个活跃插件实例**：`Ctrl+D` 分离后由分离窗口继续渲染同一实例；此时用热键唤回主面板会关闭分离窗口并销毁实例（旧版 GPUI 可同时保留两个独立视图）。
+- **拖拽排序**：CPUI 无内置拖放持有 API，收藏拖动由自绘指针状态机实现，并保留右键「收藏上移 / 收藏下移」降级；真机手感与触控/高 DPI 指针捕获待确认。滚动分页提供「加载更多」按钮 + 键盘自动加载，不再依赖 GPUI 滚动回调。
+- **Win 键录制**：CPUI 0.4.2 的修饰键状态不包含 Super，录制含 Win 的组合键通过 `GetAsyncKeyState(VK_LWIN/VK_RWIN)` 采样；手写 `settings.json` 中的 `win+…` 配置仍按旧版解析。仅按修饰键不会产生组合键，需再按一个基础键。
+- **`KITE_TEST_DROP` / `KITE_TEST_OPEN_SETTINGS` 测试钩子已移除**（依赖 GPUI 的平台事件注入）；拖放使用 CPUI 原生 `dropped_files()`，可用 `kite-preview` 的覆盖层/设置页与真实桌面手工验证。设置页另提供「安装本地扩展」文件选择入口。
+- **待真机确认**（按迁移提示 §7 默认不做真实桌面交互）：真实全局热键注册/录制/冲突回退；真实剪贴板写入；`ShellExecuteW`/PowerShell 启动外部程序、UAC 提权、打开文件位置；真实拖放安装与收藏拖动；多窗口任务栏入口、置顶、最小化、焦点切换；中文 IME 候选框位置；升级安装器/自更新替换运行中的 `kite.exe`。
+- **Phase 6（ABI v2 纯 C 绘制协议）** 为可选后续工作，本轮未开始。
 
-独立仓库：
+## 迁移文档
 
-- [kite-build-actions](https://github.com/kite-official/kite-build-actions) — 可复用构建工作流；
-- [kite-ext-color](https://github.com/kite-official/kite-ext-color) — 模板仓库 + 色彩转换扩展；
-- [kite-ext-json](https://github.com/kite-official/kite-ext-json) — JSON 编辑器扩展（格式化、折叠、去注释、压缩复制、转 XML / TypeScript、JS 路径过滤）；
-- [kite-ext-codehelper](https://github.com/kite-official/kite-ext-codehelper) — 编码小助手扩展（时间戳、哈希、Base64、URL、Unicode、进制、HTML 转义）；
-- [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 番茄钟扩展；
-- [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 系统监控扩展。
-
-本仓库的 `extensions/` 目录只用于本地开发时检出各个扩展仓库（已在 `.gitignore` 中忽略），发布包不包含任何扩展。
+- [`docs/migration-map.md`](docs/migration-map.md)：迁移前基线（测试数量/耗时）、旧 `Launcher` 66 个状态字段与 21 个界面区块清单（含行号）、每文件 GPUI/Win32 依赖点、目标模块映射、§8 功能对齐清单。
+- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D17）、取舍与回退方案、待真机确认项。
+- [`docs/verification.md`](docs/verification.md)：基线 / 最终测试数量与耗时、依赖树检查、预览命令与截图矩阵、私有桌面冒烟输出（5/5 PASSED）、示例扩展 ABI 探针结果。
 
 ## 许可
 
-MIT
+[MIT](LICENSE)

@@ -1,0 +1,120 @@
+# 迁移验证记录（Phase 0 → Phase 5）
+
+环境：Windows，Rust 1.100.1（2026-11-25），CPUI `=0.4.2`，构建目录 `CARGO_TARGET_DIR=D:\\.cache\\cargo`。
+所有验证均为只读观察 / 离屏渲染 / 私有桌面；**没有**在用户真实桌面注入键盘鼠标、截屏或抢焦点。
+
+## 1. 基线（`main` @ 920c8d4，v0.3.8）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo test --workspace` | `kite-core` 21 passed；`kite-launcher` 15 passed + 1 ignored（hotkey 真实 RegisterHotKey）；`kite-sdk` 2 passed；doc-tests 0；编译约 1m17s；0 warning |
+| `cargo build --release --workspace` | 成功，耗时 2m37s，产物 `kite.exe` |
+
+## 2. 最终状态（`migrate/cpui`，v0.4.0）
+
+### 2.1 单元测试
+
+```
+$ cargo test --workspace
+kite-core       21 passed; 0 failed
+kite-launcher   25 passed; 0 failed; 1 ignored   (旧 15 + 新增 10 个纯逻辑单测)
+kite-sdk         4 passed; 0 failed
+doc-tests        1 passed; 0 failed; 1 ignored
+0 warning
+```
+
+`kite-core` 单测数量与基线持平（21，未删改任何断言）；launcher 的 hotkey / market / update 既有测试保留；新增测试覆盖：
+
+- `CategoryTab` 循环（Tab / Shift+Tab 双向）与分类过滤映射（All / App / Tool+Command / Setting / Extension，计算器仅在全部）；
+- `plugin_rest` 关键字前缀规则（必须有空白、大小写不敏感、支持全角空格、关键字紧邻不算）；
+- `stars_label` 星标计数格式化；
+- 收藏规则（计算器不可收藏、无需右键菜单）；
+- `theme::themes` 深浅主题区分；
+- `assets::icon` 图标名映射；
+- `icons::box_resize_rgba` 降采样；
+- `plugins` 哨兵/版本常量；
+- `kite-sdk` ABI 常量与 `PluginManifest` 编译期布局测试、doctest。
+
+### 2.2 发布构建与依赖检查
+
+```
+$ cargo build --release --workspace
+Finished `release` profile [optimized] target(s) in ~1m09s   # 0 warning / 0 error
+
+$ cargo tree -p kite-launcher | rg -i "gpui|d3d|shader"
+(无输出)
+
+$ cargo tree -p kite-launcher | rg "cpui v"
+├── cpui v0.4.2
+│   └── cpui v0.4.2 (*)
+```
+
+`cargo check --workspace --all-targets`：0 warning / 0 error。
+
+`--version` 输出：
+
+```
+$ kite.exe --version
+kite 0.4.0 · cpui 0.4.2 · plugin-abi 1
+```
+
+### 2.3 离屏预览（`kite-preview`，CPUI `Offscreen` → BMP → 提交的 PNG）
+
+`docs/screenshots/` 共 20 张（780×514 主面板 / 780×640 设置窗口 / 780×684 扩展页），全部由 `kite-preview.exe` 离屏渲染真实 `LauncherApp` 得到；
+预览使用隔离的 `KITE_DATA_DIR`（默认设置、无用户收藏）与 `KITE_PLUGIN_DIR`（空目录 / hello DLL / legacy DLL）。对应命令：
+
+| 截图 | 命令参数 |
+| --- | --- |
+| `home-dark.png` / `home-light.png` | （无参数） / `--light` |
+| `results-dark.png` | `--query 微信` |
+| `results-english.png` | `--query notepad` |
+| `results-pinyin.png` | `--query wx` |
+| `results-multiword.png` | `--query "wang luo"` |
+| `calculator.png` | `--query "12*(3+4)+2"` → 显示 `= 86` |
+| `tab-apps.png` / `tab-tools.png` / `tab-settings.png` / `tab-ext.png` | `--tab apps|tools|settings|ext`（ext 加载 hello DLL） |
+| `settings-general.png` / `settings-general-light.png` | `--settings --settings-tab general [--light]` |
+| `settings-installed.png` | `--settings --settings-tab installed`（`KITE_PLUGIN_DIR` = hello DLL 目录） |
+| `settings-market.png` | `--settings --settings-tab market` |
+| `plugin-hello.png` | `--ext-keyword hello --frames 4`（`KITE_PLUGIN_DIR` = hello DLL 目录；输出 `plugin: Hello 示例 (hello) v0.1.0`） |
+| `plugin-panic-error.png` | `--ext-keyword hello --query "hello panic" --frames 2`（输出 `plugin error: 扩展「Hello 示例」发生内部错误（已安全拦截）`，宿主未崩溃） |
+| `plugin-legacy-error.png` | `KITE_PLUGIN_DIR` = legacy DLL 目录，`--settings --settings-tab installed` → 红条「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」 |
+| `empty.png` | `--query zzzz没有这个应用` |
+| `results-selected8.png` | `--query e --selected 7`（`scroll_into_view` 生效，显示「已选 8/80」） |
+
+肉眼检查记录：默认空查询网格仅图标 + 名称（深浅色均正常）；中文 / 英文 / 拼音首字母 / 多词结果列表、分类标签高亮、计算器 `= 86` 置顶；设置页三个分区 / 浅色主题、已安装扩展行（启用/禁用/卸载按钮）、商店初始态；hello 扩展页（标题/计数按钮/复制/打开文档/关闭扩展）；panic 隔离错误页；旧协议 DLL 错误红条 + 右下角提示；无结果空态；选中第 8 行滚动。
+
+> 另：在本机真实 `%APPDATA%\Kite\extensions` 已安装 4 个旧 GPUI 扩展（codehelper / hzero_crypto / json / monitor）的情况下运行 `kite-preview`（未隔离插件目录）时，stderr 逐个打印「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」——真实环境下的旧协议识别得到验证，且宿主正常继续运行。
+
+### 2.4 私有桌面冒烟（`scripts/isolated_run_test.py`）
+
+```
+$ python -X utf8 scripts/isolated_run_test.py --exe D:\.cache\cargo\release\kite.exe --timeout 25
+... env: KITE_DATA_DIR / KITE_EXTENSIONS_DIR / KITE_PLUGIN_DIR / KITE_INSTANCE_SUFFIX isolated; KITE_TEST_MODE unset
+... instance: mutex 'Local\KiteLauncher.SingleInstance.v1-kite-test-12644' + matching show event
+[PASS] 1. --version → 'kite 0.4.0 · cpui 0.4.2 · plugin-abi 1'，exit 0，0.04s
+[PASS] 2. 首实例 `--no-hotkey --no-tray --hidden` 在私有桌面常驻 3s，主窗口 'Kite' 存在且从 0.05s 起一直隐藏
+[PASS] 3. 第二实例自行退出（0.05s，exit 0），首实例 'Kite' 窗口在 0.26s 后变为可见
+[PASS] 4. <KITE_DATA_DIR>/panic.log 不存在
+[PASS] 5. 清理：TerminateProcess、句柄/桌面关闭、无测试启动的 kite.exe 残留、临时目录已删除
+== summary: 5/5 checks passed, 0 failed ==
+PASSED
+```
+
+说明：本机当时有用户自己常驻的 `%LOCALAPPDATA%\Programs\Kite\kite.exe --hidden`（pid 15188，旧 GPUI 版本，占用默认互斥名）。测试脚本使用 `KITE_INSTANCE_SUFFIX` 生成每次运行唯一的互斥/事件名，明确打印「pre-existing kite.exe pid(s) not started by this test: [15188] (left alone)」且未触碰该进程；未设置该变量的正式运行仍使用原互斥名/事件名。
+
+### 2.5 示例扩展（`examples/`，独立构建，不占工作区成员）
+
+- `examples/hello-plugin`（`kite-ext-hello` → `kite_ext_hello.dll`）：导出恰好 6 个符号 `lumen_plugin_abi_version / cpui_version / manifest / create / render / destroy`；SDK 探针验证 `abi_version()==1`、`cpui_version()=="0.4.2"`、manifest 字段、`render(null ui)→2`、非法 UTF-8→2、`"world"→0`、`"hello panic"→1`（宿主仍存活）、`PluginCtx` 六个回调（copy_text / open_url / notify / set_query / close / hide）按序到达队列、所有回调为 None 时仍正常返回 0。
+- `examples/legacy-extension`（→ `kite_ext_legacy_extension.dll`）：只导出 `kite_extension_entry_v1`；宿主按旧协议给出明确不兼容错误（见 2.3 / 2.4 截图）。
+- 由 `KITE_PLUGIN_DIR` 指向构建产物后，`kite-preview --ext-keyword hello` 正常加载并渲染出文字与按钮（见 `plugin-hello.png`）。
+
+### 2.6 约束自查
+
+- 源码无 `gpui` / `gpui_platform` / `windows-sys` 之外的新 GPU 路径；`crates/kite-sdk/gpui`、`assets/shaders`、`.cargo/config.toml`、`tools/compile_shaders.py`、`hitkit.rs`、`input_element.rs`、`actions.rs`、`detached.rs` 已删除。
+- `kite-core` 无 UI 依赖（仅依赖 `pinyin` / `serde` / `serde_json`），唯一改动为 `usage.rs` 的 `KITE_DATA_DIR` opt-in 覆盖。
+- `extensions/kite-ext-*` 独立仓库未触碰、未提交；`.workbuddy/` 与 `*.miora` 未触碰。
+- 仓库内没有临时 BMP / `target` / 测试数据目录被提交（预览 BMP 与临时数据位于仓库之外；`docs/screenshots` 仅 PNG）。
+
+### 2.7 待用户真机确认（未在真实桌面自动化）
+
+真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。
