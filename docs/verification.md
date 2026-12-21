@@ -189,6 +189,13 @@ PASSED
 - 新离屏回归测试 `tests/home_keyboard_paging.rs`：130 项合成网格、鼠标停在索引 6 格上、连按 10 次 Down → cursor 12,18,…,66 不回落、48→96 自动翻页、`hover_pointer` 不变。修复前探针复现：滚动帧 cursor 被拉回 12/18…。
 - `home_hover_keyboard`（改用 `hover_pointer` 断言）、`favorite_drag`、`home_scroll` 均通过；`cargo test --workspace` 全绿、release 0 warning；`kite 0.4.4 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.4` CI 成功并发布；本机安装目录已更新为 v0.4.4。
 
+### 2.15 v0.4.5 启动后端改为 `ShellExecuteExW`（D27）
+
+- `kite-core::launch` 不再通过 PowerShell `Start-Process`：`ShellExecuteExW`（`SEE_MASK_FLAG_NO_UI`，不加 `SEE_MASK_NOASYNC`）直接交给 Shell 处理 `.lnk`、`shell:AppsFolder\<AUMID>`、URI/`.msc`/`.cpl`、Spawn 程序+转义参数、`runas` 提权；错误码映射中文提示；无 `.lnk`/PE 解析。`kite-core` 新增 `windows-sys` 依赖（workspace 已有 feature）。
+- 临时 probe（已删除）实测耗时：7zFM `.lnk` 80 ms、`cmd /c exit` 20 ms、`devmgmt.msc` 166 ms、Calculator AUMID 58 ms、Geek 路径型 AppID 184 ms、`ms-settings:display` 50 ms、坏快捷方式错误 14 ms；对比旧 PowerShell 每次 ~250–330 ms。测试后已关闭 `7zFM` / `mmc` / `CalculatorApp` / `geek` 进程。
+- CUA 实测真实 Kite：搜索 7-Zip → Enter → 7zFM 启动、Kite 隐藏（很快）；搜索 OpenCode → Enter → 原结果上提示「启动失败：无法启动 …\OpenCode.lnk: 操作已被用户取消」。UAC 同意/取消无法自动测试，仍待真机确认。
+- 测试：core 25、launcher 27+1 ignored、favorite_drag/home_hover_keyboard/home_keyboard_paging/home_scroll 各 1、sdk 4、doctest 1+1 ignored 全绿；release 0 warning；`kite 0.4.5 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.5` CI 成功并发布；本机安装目录已更新为 v0.4.5。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
-真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。
+真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；**管理员启动的 UAC 同意/取消**（普通启动、`.lnk`、StartApps、URI、`.msc`、Spawn、打开文件位置已在 v0.4.5 实测）；真实拖放 `.zip/.dll` 的安装体验；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

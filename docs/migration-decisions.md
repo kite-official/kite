@@ -33,6 +33,7 @@
 | D24 | **v0.4.2：路径型 `LaunchAppId` 支持「打开文件位置 / 以管理员身份运行」；收藏拖动排序修复** | 见下方 D24（`launch::app_id_path` / `supports_file_actions`；`home_body` 仅在 fresh press 创建 `FavoriteDrag`） | 真 UWP AUMID 仍不支持这两个动作；拖动仅限收藏项 |
 | D25 | **v0.4.3：启动期间保持当前搜索结果（不再闪回主页）；鼠标悬停时方向键仍可移动焦点** | 见下方 D25（启动中失焦/隐藏/重新呼出/Esc/× 都保留 query+results，失败在原结果上提示；hover 只在鼠标移动时同步） | 启动中 Backspace/输入清空 query 仍会让界面回到主页（用户主动编辑） |
 | D26 | **v0.4.4：主页滚到底部/翻页时，静止鼠标不再重置键盘选中位置** | 见下方 D26（hover 同步改为按指针位置是否变化，而非 hovered 索引是否变化；`hover_pointer` 替代 `hover_sync`） | 指针移动仍会选中其下项目；`recompute()` 后首次 hover 仍可选中 |
+| D27 | **v0.4.5：启动后端从「每次 PowerShell Start-Process」改为直接 `ShellExecuteExW`** | 见下方 D27（`shell_execute` + `quote_windows_arg` + `shell_error_text`；`kite-core` 增加 `windows-sys`；无 `.lnk`/PE 解析） | 移除 `SEE_MASK_NOASYNC` 以免等待应用启动；DDE 型关联错误可能异步；UAC 仍待人工确认 |
 
 ---
 
@@ -249,6 +250,18 @@
 - **回归测试**：新增 `crates/kite-launcher/tests/home_keyboard_paging.rs`：130 项合成网格，鼠标停在索引 6 的格上，连按 10 次 Down：cursor 依次 12,18,24,30,36,42,48,54,60,66 不回落，期间 48→96 自动加载下一页，`hover_pointer` 保持不变；修复前该序列会在滚动帧回落到 12/18…。`tests/home_hover_keyboard.rs` 的断言改为 `hover_pointer` 并继续通过（鼠标移动到另一格仍会选中；移出后 Left/Right 正常；结果列表 hover 后 Down 正常）；`favorite_drag`、`home_scroll` 回归通过。
 - **版本/发布**：`0.4.3 → 0.4.4`（Cargo/README/官网/GUIDE），tag `v0.4.4` 触发 CI Build + Release；扩展不变。
 
+## D27. v0.4.5：启动改为直接 `ShellExecuteExW`（去掉每次 PowerShell 的开销）
+
+- **背景**：启动耗时分析显示「正在启动」的时间几乎全是每次新起 `powershell.exe -Command Start-Process …` 的固定成本（本机 PowerShell 基线 ~170–180 ms；一次成功/失败 `Start-Process` 共 ~250–330 ms）。曾评估「预热并复用 PowerShell worker」：原型把后续启动降到 9–11 ms，但常驻 worker 占 **~88 MB** 内存，且首条命令仍有 ~80–100 ms JIT 开销。用户最终选择直接 `ShellExecuteExW`。
+- **实现**（`crates/kite-core/src/launch.rs` 重写；`kite-core/Cargo.toml` 增加 `windows-sys.workspace = true`，workspace 已有 `Win32_UI_Shell` / `Win32_Foundation` / `Win32_UI_WindowsAndMessaging` / `Win32_System_Registry` 等 feature）：
+  - `shell_execute(file, args, verb)`：`SHELLEXECUTEINFOW { cbSize, fMask = SEE_MASK_FLAG_NO_UI, lpFile=wide(file), lpVerb=None|"runas"|…, lpParameters=joined(quote_windows_arg(args)), nShow=SW_SHOWNORMAL }` → `ShellExecuteExW`；失败取 `GetLastError` → `shell_error_text`（2/3 找不到、5/26 拒绝访问、8 内存不足、27/28–30 关联/DDE、31/1155 无关联、32 缺 DLL、740 需管理员、1223 已取消、其它 `io::Error::from_raw_os_error` 文案）→ `无法启动 {file}: {msg}`。
+  - `execute`：`LaunchShortcut(path)` → `.lnk` 路径直接交给 Shell；`LaunchAppId(app_id)` → 路径型（`Get-StartApps` 经典桌面应用，如 Geek Uninstaller）直接启动该 exe，否则 `shell:AppsFolder\<AUMID>`；`OpenUri(uri)` → URI / `.msc` / `.cpl` / `shell:RecycleBinFolder` 等原样；`Spawn { program, args }` → program + 按 `CommandLineToArgvW` 规则转义后的参数串。`run_as_admin` 用 `runas` verb；`reveal_in_explorer` 仍直接 `explorer.exe /select,"<path>"`（不走 ShellExecuteEx，也无 PowerShell）。
+  - **没有**手写 `.lnk` 解析或 PE 头读取：快捷方式、目标/参数/工作目录、文件关联、AppID、URI 协议全部由 Shell 自己解析；图标仍走 `icons.rs` 的 Shell 图标 API。
+  - 注意：**不要**加 `SEE_MASK_NOASYNC`——实测加上后 `ShellExecuteExW` 会等目标启动/响应（7zFM 411 ms、devmgmt.msc 896 ms、Geek 1596 ms）；只保留 `SEE_MASK_FLAG_NO_UI`（避免系统错误对话框），调用在 Shell 接受请求后即返回（7zFM 80 ms、cmd 20 ms、devmgmt.msc 166 ms、Calculator AUMID 58 ms、Geek 184 ms、ms-settings 50 ms、坏快捷方式错误 14 ms，见临时 probe；受 Shell/关联/首次冷启动影响会有波动）。`SEE_MASK_FLAG_NO_UI` 下坏快捷方式（OpenCode.lnk 目标缺失）返回 1223，错误文案为「操作已被用户取消」（与旧 PowerShell 报错同义）；若未装 NO_UI 会弹系统错误框，故选 NO_UI。
+- **验证**：`kite-core` 单测 25（含新 `quotes_windows_arguments_for_shell_execute`、`maps_shell_error_codes_to_messages`、`start_app_targets_use_shell_apps_folder_for_packaged_ids`、`missing_shortcut_returns_a_descriptive_error`）；`cargo test --workspace` 全绿；release 0 warning。临时 probe（已删除）实测 `.lnk`(7-Zip File Manager)、`Spawn(cmd /c exit)`、`OpenUri(devmgmt.msc / ms-settings:display)`、AUMID Calculator、路径型 AppID Geek 全部 `Ok` 且对应进程/窗口启动（测后已关闭）；缺失快捷方式返回描述性错误。CUA 实测真实 Kite：搜索 7-Zip → Enter → 7zFM 启动、Kite 隐藏（首次截图 233 ms 时已隐藏，提示很快）；搜索 OpenCode → Enter → 原结果上显示「启动失败：无法启动 …\OpenCode.lnk: 操作已被用户取消」。
+- **仍未自动验证**：`runas` 的 UAC 同意/取消流程（无法自动点安全桌面弹窗）；DDE 型文件关联（如旧 Office）的异步错误回报。`Windows` 以外的 stub 保持「仅支持 Windows」。
+- **版本/发布**：`0.4.4 → 0.4.5`（Cargo/README/官网/GUIDE），tag `v0.4.5` 触发 CI Build + Release；扩展不变。
+
 ## 其它行为细节（保守沿用旧版）
 
 - 搜索结果上限 `MAX_RESULTS = 80`；主页每页 `HOME_PAGE_SIZE = 48`；窗口尺寸常量 `WIN_W=780, WIN_H_COMPACT=514, WIN_H_EXT=684`、`SETTINGS_W=780, SETTINGS_H=640`、`DETACHED_W=920, DETACHED_H=680`。
@@ -267,7 +280,7 @@
 
 1. 真实全局热键 `Alt+Space` 注册、录制新组合键、冲突提示与回退；`KITE_TEST_HOTKEY` 测试模式；从托盘唤回。
 2. 真实系统剪贴板写入（计算器 / 插件 `copy_text`）。
-3. `ShellExecuteW → PowerShell Start-Process` 启动外部程序 / 管理员（UAC）/ 打开文件位置。
+3. 启动外部程序 / 管理员（UAC）/ 打开文件位置 —— 已由 D27 改为直接 `ShellExecuteExW`，普通启动/`.lnk`/StartApps/URI/`.msc`/Spawn/打开文件位置已实测；仅 **UAC 同意/取消**仍待真机确认。
 4. 真实拖放 `.zip`/`.dll` 到窗口安装的体验与覆盖层；收藏拖拽排序的手感。
 5. 真实多窗口行为：任务栏入口、置顶（pin）、最小化、Alt+F4/关闭按钮、焦点切换、中文 IME 候选框位置。
 6. 升级安装器/更新流程（Inno Setup 替换运行中的 exe）。

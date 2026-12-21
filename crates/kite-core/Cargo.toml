@@ -8,3 +8,4 @@ license.workspace = true
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 serde.workspace = true
 serde_json.workspace = true
+windows-sys.workspace = true
