@@ -1207,7 +1207,7 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let DetachedState {
         ext_index,
         keyword,
-        query: _,
+        query,
     } = detached.clone();
     let name = app
         .plugins
@@ -1219,8 +1219,6 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         return;
     }
     let t = ui.theme();
-    let mut query = detached.query.clone();
-    let mut query_changed = false;
 
     ui.stack().fill().children(|ui| {
         // 与主面板一致的旧版整窗渐变卡片（155°，圆角 12）。
@@ -1292,29 +1290,9 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                 }
             });
 
-            ui.container(
-                Style::row()
-                    .w_fill()
-                    .h(38.0)
-                    .px(16.0)
-                    .gap(8.0)
-                    .items_center(),
-            )
-            .children(|ui| {
-                ui.icon(IconName::Search)
-                    .size(14.0)
-                    .text_color(theme::dim(&t));
-                let input = ui
-                    .text_input(&mut query)
-                    .placeholder("输入参数（扩展查询）…")
-                    .unframed()
-                    .w_fill();
-                let response = input.response();
-                if response.changed() {
-                    query_changed = true;
-                }
-            });
-
+            // 旧版分离窗口同样没有额外的宿主搜索框：标题栏下面是扩展自己的
+            // 界面，键盘/IME/鼠标直接交给插件控件。分离时的查询参数保存在
+            // `detached.query` 中并原样传给 `ctx.query()`。
             let mut ok = true;
             ui.container(
                 Style::column()
@@ -1344,10 +1322,4 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         });
         ui::status_overlay(app, ui, &t);
     });
-
-    if query_changed {
-        if let Some(state) = app.detached.as_mut() {
-            state.query = query;
-        }
-    }
 }

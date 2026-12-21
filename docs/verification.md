@@ -161,6 +161,8 @@ PASSED
 - 新增 `show_plugin` 门控恢复旧版 Enter 打开语义并保留参数：离屏探针（真实字符注入）验证 `json `、`json {"a":1}`、`timestamp md5 hello` 输入期间停在搜索结果（`show_plugin=false`），Enter 后进入插件视图且 query 原样保留、插件激活（JSON 编辑器 v0.2.1 / 编码小助手 v0.2.1）、无 plugin error，Esc 返回搜索并清空。
 - 新增 `detached_seen_open` / `settings_seen_open` 闩锁，修复 `open_window` 请求排队期间被「用户关闭窗口」清理误判导致首次 Ctrl+D 弹出主页面、第二次才正常的问题。
 - 清掉 `D:\.cache\cargo\release` 里遗留的 3 个开发构建 `kite_ext_*.dll`（移到 `build-examples\stale-release-dlls\`），右下角「2 个扩展加载失败」提示不再出现。
+- 分离窗口（Ctrl+D）同样移除宿主搜索参数行（`detached_ui` 只保留标题栏 + 插件界面，参数由 `DetachedState.query` 传入）；新增 `docs/screenshots/plugin-json-detached.png`（920×680 离屏模拟 detached 窗口：标题栏 + 整高 JSON 编辑器，无搜索框）。
+- 顺带修复分离窗口内 JSON 编辑器打字无效：CPUI 焦点按窗口独立，同一插件实例在新窗口渲染时 canvas 未聚焦；`kite-ext-json` 改为未聚焦时重新 `ui.focus`（v0.2.2，`d93add1`，43 tests）。离屏探针：detached 注入 `x` 修复前 changed_pixels=0，修复后 135；timestamp 分离窗 207267（正常）。
 - `cargo test --workspace` 全绿、release 重建 0 warning、旧项目名检索为 0；Kite 已重启。
 
 ### 2.7 待用户真机确认（未在真实桌面自动化）
