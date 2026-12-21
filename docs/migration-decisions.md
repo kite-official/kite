@@ -153,11 +153,11 @@
 
 ## D19. ABI 命名：`kite_plugin_*`，产品中不出现外部项目名（用户要求）
 
-用户明确要求「这个产品中不要出现 lumen 字样，lumen 只是我做技术验证的一个随意的项目名称」。因此对迁移后的 ABI 做一次纯命名替换（行为不变）：
+用户明确要求：产品中不要出现那个仅用于技术验证的参考项目的名称。因此对迁移后的 ABI 做一次纯命名替换（行为不变）：
 
 - `export_plugin!` 生成 `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy`（静态 manifest 变量 `__KITE_PLUGIN_MANIFEST`）；SDK 版本常量保持 `ABI_VERSION = 1`、`CPUI_VERSION = "0.4.2"`。
 - 宿主 `plugins.rs` 只查找并校验 `kite_plugin_*` 符号，错误文案（如「缺少 kite_plugin_cpui_version 导出」「不是有效的 Kite 扩展（缺少 kite_plugin_abi_version 入口符号）」）同步；旧 GPUI 协议识别逻辑（仅导出 `kite_extension_entry_v1`）保持不变，仍给出「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。
-- 清理范围：全部源码、SDK 文档、README、`docs/migration-*.md`、示例扩展（hello/legacy）、`scripts/isolated_run_test.py`；提交 `34242d0`（重命名）+ `e87c7e6`（措辞整理）。验证 `git grep -i lumen` 无任何输出。
+- 清理范围：全部源码、SDK 文档、README、`docs/migration-*.md`、示例扩展（hello/legacy）、`scripts/isolated_run_test.py`；提交 `34242d0`（重命名）+ `e87c7e6`（措辞整理）。验证全仓库对旧项目名的检索无任何输出。
 - **兼容性**：迁移过程中从未发布过使用旧中间符号的 DLL；本轮 6 个扩展仓库已按 `kite_plugin_*` 重新构建（v0.2.0）。若有按中间 SDK 编译的 DLL，其导出符号不匹配，宿主会把它视为无关 DLL 静默跳过（不属于旧 GPUI 协议，不会报升级提示）。
 - 设置页扩展管理提示文案改为「扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上」。
 
@@ -179,7 +179,7 @@
 - `.github/workflows/release.yml` 改为自包含 Windows 工作流（checkout 本扩展与 `kite-official/kite@main` 为兄弟目录 → test/build → 打包 DLL zip → 上传 artifact / tag release），不再调用旧 GPUI 的 `build-actions` staging 流程；`kite_ref: main` 需等迁移后的 Kite 主仓 push 后才可运行（当前远端 main 仍是 v0.3.8）。
 - 旧 GPUI 协议的自绘输入/实体/`cx.spawn`/`kite_extension_*` 导出全部删除；剪贴板读取用 `ui.clipboard_text()`，复制/通知用 `ctx.copy_text`/`ctx.notify`，定时刷新用 `ui.request_repaint_after` + `Instant`，所有插件均由 CPUI 立即模式绘制并随宿主主题适配深浅色。
 - **本地安装**：先把 `%APPDATA%\Kite\extensions` 原有 4 个旧 GPUI DLL（codehelper/hzero_crypto/json/monitor）备份到 `D:\Desktop\kite-official\extensions-backup-gpui-20261221\`，再复制 6 个新 DLL（新增 focus、color）到 `%APPDATA%\Kite\extensions`。用新宿主 `kite-preview`（`KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions`、隔离 `KITE_DATA_DIR`）验证：设置→扩展管理 显示 **6 个已启用扩展、0 错误**；`--ext-keyword` 逐一为 `json/mon/timestamp/timer/color/hzero` 均输出对应 `plugin: … v0.2.0` 且无 `plugin error`；六张新预览图在 `docs/screenshots/plugin-{json,monitor,codehelper,focus,color,hzero}.png`。
-- 所有扩展仓库 `git grep -i lumen` 为空；主 Kite 仓库仍保持干净。
+- 所有扩展仓库对旧项目名的检索均为空；主 Kite 仓库仍保持干净。
 
 ## 其它行为细节（保守沿用旧版）
 

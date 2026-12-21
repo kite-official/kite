@@ -134,7 +134,7 @@ PASSED
 
 - 以上均从各自仓库 `target\release\` 复制到 `%APPDATA%\Kite\extensions`；旧 4 个 GPUI DLL 备份在 `D:\Desktop\kite-official\extensions-backup-gpui-20261221\`。
 - 新宿主（release `kite.exe` / debug `kite-preview.exe`，均为改名后的 `kite_plugin_*` ABI）在 `KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions` 下实测：6 个插件全部加载成功（`--ext-keyword` 逐一预览输出对应 `plugin: … v0.2.0`、无 `plugin error`），设置→扩展管理 显示 6 个已启用扩展、0 错误（`docs/screenshots/settings-installed.png`）；六张新预览图 `docs/screenshots/plugin-*.png` 已肉眼检查。
-- 命名检查：主仓库及各扩展仓库 `git grep -i lumen` 均为空；宿主/SDK 导出符号统一 `kite_plugin_*`；`hello` 示例按新符号重建后仍被宿主正常加载、`legacy` 仍给出旧 GPUI 协议提示。
+- 命名检查：主仓库及各扩展仓库对旧项目名的检索均为空；宿主/SDK 导出符号统一 `kite_plugin_*`；`hello` 示例按新符号重建后仍被宿主正常加载、`legacy` 仍给出旧 GPUI 协议提示。
 - 各扩展 README 明确记录了 ABI v1 单关键字约束与功能简化（JSON：无行号/折叠/逐 token 高亮；旧别名折叠为插件内命令；其余扩展基本保留全部纯逻辑与功能，采样/计时改为 `request_repaint_after` + `Instant`，输入改为 CPUI 原生控件）。
 
 ### 2.7 待用户真机确认（未在真实桌面自动化）
