@@ -388,10 +388,21 @@ pub struct LauncherApp {
 
     // --- Extensions & runtime ---
     pub active_plugin: Option<usize>,
+    /// True while the host shows a plugin view (entered via Enter / clicking an
+    /// extension search result). Typing `keyword ` in the search box alone no
+    /// longer switches views, so arguments such as `json {"a":1}` or
+    /// `timestamp md5 hello` can be typed before pressing Enter (old Kite flow).
+    pub show_plugin: bool,
     pub plugin_error: Option<String>,
     pub plugin_error_keyword: Option<String>,
     pub extension_errors: Vec<String>,
     pub detached: Option<DetachedState>,
+    /// True once CPUI has reported the detached window as open. `app.windows()`
+    /// lags behind `open_window`, so the "user closed the window" cleanup must
+    /// wait until the window has actually been seen open at least once.
+    pub detached_seen_open: bool,
+    /// Same "seen open" latch for the settings window.
+    pub settings_seen_open: bool,
     /// Whether the detached extension window is pinned above other windows.
     pub detached_pinned: bool,
     pub market: MarketState,
@@ -517,10 +528,13 @@ impl LauncherApp {
             restart_hint: false,
             context_menu: None,
             active_plugin: None,
+            show_plugin: false,
             plugin_error: None,
             plugin_error_keyword: None,
             extension_errors,
             detached: None,
+            detached_seen_open: false,
+            settings_seen_open: false,
             detached_pinned: true,
             market: MarketState::default(),
             market_generation: Arc::new(AtomicU64::new(0)),
@@ -579,6 +593,7 @@ impl LauncherApp {
         self.cursor = 0;
         self.plugin_error = None;
         self.plugin_error_keyword = None;
+        self.show_plugin = true;
         self.recompute();
     }
 
@@ -588,6 +603,7 @@ impl LauncherApp {
         self.cursor = 0;
         self.plugin_error = None;
         self.plugin_error_keyword = None;
+        self.show_plugin = true;
         self.recompute();
     }
 
@@ -918,7 +934,9 @@ impl LauncherApp {
     /// deactivated first; replacing the host unloads the previous DLLs.
     pub fn reload_extensions(&mut self) {
         self.end_plugin();
+        self.show_plugin = false;
         self.detached = None;
+        self.detached_seen_open = false;
         let skip: Vec<PathBuf> = self
             .settings
             .pending_delete
@@ -957,6 +975,7 @@ impl LauncherApp {
         }
         if !enabled && self.active_plugin == Some(index) {
             self.end_plugin();
+            self.show_plugin = false;
         }
         self.settings.save();
         self.rebuild_index();
@@ -983,7 +1002,9 @@ impl LauncherApp {
 
         if self.active_plugin == Some(index) || self.detached.as_ref().is_some_and(|d| d.ext_index == index) {
             self.end_plugin();
+            self.show_plugin = false;
             self.detached = None;
+            self.detached_seen_open = false;
         }
         self.settings.disabled_extensions.retain(|id| id != extension_id);
         self.settings
@@ -1439,6 +1460,7 @@ impl LauncherApp {
     /// Close the plugin and clear the query, returning to the launcher home.
     pub fn close_plugin_to_search(&mut self, keep_focus: bool) {
         self.end_plugin();
+        self.show_plugin = false;
         self.plugin_error = None;
         self.plugin_error_keyword = None;
         self.query.clear();
@@ -1489,6 +1511,7 @@ impl LauncherApp {
                 }
                 HostCommand::Hide => {
                     self.end_plugin();
+                    self.show_plugin = false;
                     self.reset_session = false;
                     self.clear_query_and_home();
                     self.hidden = true;
@@ -1582,19 +1605,18 @@ impl LauncherApp {
                 let raw = self.query.trim().to_string();
                 let entered = raw.to_lowercase();
                 if entered.starts_with(&format!("{keyword} ")) {
-                    // Already a `<keyword> ...` query: the plugin view activates
-                    // on the next frame via `split_plugin_query`.
-                    self.need_focus = true;
+                    // `<keyword> <arguments>` was typed in the search box: keep
+                    // the query (and original casing) so the arguments reach the
+                    // plugin through `ctx.query()` (e.g. `json {"a":1}` or
+                    // `timestamp md5 hello`).
                 } else {
-                    // Pressing Enter on the extension's search result (typed
-                    // exactly `json`, or a fuzzy prefix) must enter the plugin:
-                    // `split_plugin_query` requires the `<keyword> ` prefix WITH
-                    // trailing whitespace, so normalize the query to `keyword `.
+                    // Enter on the extension result typed as `json` / fuzzy text.
                     self.query = format!("{keyword} ");
-                    self.cursor = 0;
-                    self.recompute();
-                    self.need_focus = true;
                 }
+                self.cursor = 0;
+                self.recompute();
+                self.show_plugin = true;
+                self.need_focus = false;
                 self.plugin_error = None;
                 self.plugin_error_keyword = None;
             }
@@ -1603,6 +1625,7 @@ impl LauncherApp {
             }
             Action::Hide => {
                 self.end_plugin();
+                self.show_plugin = false;
                 self.clear_query_and_home();
                 self.hidden = true;
                 self.reset_session = false;
@@ -1733,13 +1756,16 @@ impl LauncherApp {
             return;
         }
         self.end_plugin();
+        self.show_plugin = false;
         if let Some(detached) = self.detached.take() {
+            self.detached_seen_open = false;
             app.close_window(detached_window(detached.ext_index));
         }
         self.query.clear();
         self.cursor = 0;
         self.recompute();
         self.settings_open = true;
+        self.settings_seen_open = false;
         self.settings_pinned = false;
         self.settings_tab = SettingsTab::General;
         self.settings_scroll_top = true;
@@ -1764,6 +1790,7 @@ impl LauncherApp {
         }
         self.cancel_hotkey_record();
         self.settings_open = false;
+        self.settings_seen_open = false;
         self.settings_pinned = false;
         self.notice = None;
         app.close_window(settings_window());
@@ -1971,6 +1998,9 @@ impl LauncherApp {
             keyword: info.keyword.clone(),
             query: rest,
         });
+        // `app.windows()` only lists windows CPUI has actually applied; the
+        // cleanup in `update` waits until this new window has been seen open.
+        self.detached_seen_open = false;
         app.open_window(detached_window(idx), self.detached_window_options(&info.name));
         app.focus_window(detached_window(idx));
         // Hide the main panel but keep the plugin instance alive for the
@@ -2001,6 +2031,7 @@ impl LauncherApp {
 
     pub(crate) fn reset_state_keep_session(&mut self) {
         self.end_plugin();
+        self.show_plugin = false;
         self.query.clear();
         self.cursor = 0;
         self.home_limit = HOME_PAGE_SIZE;
@@ -2027,6 +2058,8 @@ impl LauncherApp {
     pub fn show_main(&mut self, app: &mut AppControl<'_>) {
         if let Some(detached) = self.detached.take() {
             self.end_plugin();
+            self.show_plugin = false;
+            self.detached_seen_open = false;
             app.close_window(detached_window(detached.ext_index));
         }
         self.hidden = false;
@@ -2048,6 +2081,7 @@ impl LauncherApp {
                     if self.settings_open {
                         self.cancel_hotkey_record();
                         self.settings_open = false;
+                        self.settings_seen_open = false;
                         app.close_window(settings_window());
                     }
                     self.show_main(app);
@@ -2259,18 +2293,33 @@ impl App for LauncherApp {
             }
             self.rx = Some(rx);
         }
-        // A window closed by the user (Alt+F4 / close button).
-        if self.settings_open && !app.windows().contains(&settings_window()) {
-            self.cancel_hotkey_record();
-            self.settings_open = false;
-            self.settings_pinned = false;
-            self.refresh_installed_apps();
+        // A window closed by the user (Alt+F4 / close button). `open_window` is
+        // queued: `app.windows()` may not list a just-opened window yet, so a
+        // window only counts as closed after it has been seen open at least once.
+        if self.settings_open {
+            if app.windows().contains(&settings_window()) {
+                self.settings_seen_open = true;
+            } else if self.settings_seen_open {
+                self.cancel_hotkey_record();
+                self.settings_open = false;
+                self.settings_pinned = false;
+                self.settings_seen_open = false;
+                self.refresh_installed_apps();
+            }
+        } else {
+            self.settings_seen_open = false;
         }
         if let Some(detached) = self.detached.clone() {
-            if !app.windows().contains(&detached_window(detached.ext_index)) {
+            if app.windows().contains(&detached_window(detached.ext_index)) {
+                self.detached_seen_open = true;
+            } else if self.detached_seen_open {
                 self.detached = None;
+                self.detached_seen_open = false;
                 self.end_plugin();
+                self.show_plugin = false;
             }
+        } else {
+            self.detached_seen_open = false;
         }
     }
 
@@ -2303,6 +2352,7 @@ impl App for LauncherApp {
         if window == settings_window() {
             self.cancel_hotkey_record();
             self.settings_open = false;
+            self.settings_seen_open = false;
             self.settings_pinned = false;
             self.refresh_installed_apps();
             return true;
@@ -2310,7 +2360,9 @@ impl App for LauncherApp {
         if let Some(detached) = self.detached.clone() {
             if window == detached_window(detached.ext_index) {
                 self.detached = None;
+                self.detached_seen_open = false;
                 self.end_plugin();
+                self.show_plugin = false;
                 return true;
             }
         }

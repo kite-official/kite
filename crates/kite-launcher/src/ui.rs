@@ -194,7 +194,7 @@ fn header(app: &mut LauncherApp, ui: &mut Ui<'_>) -> HeaderOutcome {
         clear_clicked: false,
         input: None,
     };
-    let plugin_active = app.active_plugin.is_some() || app.has_plugin_prefix();
+    let plugin_active = app.show_plugin && app.has_plugin_prefix();
     let query_empty = app.query.is_empty();
     let placeholder = if plugin_active {
         "继续输入…"
@@ -349,6 +349,7 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     if app.reset_session {
         app.reset_session = false;
         app.end_plugin();
+        app.show_plugin = false;
         app.plugin_error = None;
         app.plugin_error_keyword = None;
         app.query.clear();
@@ -422,7 +423,7 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
 
     // ---- Keyboard ----------------------------------------------------------
     let esc_pressed = ui.take_key(Key::Escape);
-    let plugin_prefix = app.has_plugin_prefix();
+    let plugin_prefix = app.show_plugin && app.has_plugin_prefix();
     if plugin_prefix {
         if esc_pressed {
             app.close_plugin_to_search(true);
@@ -529,7 +530,12 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                 .overflow_hidden(),
         )
         .children(|ui| {
-            if let Some((idx, rest)) = app.split_plugin_query() {
+            let plugin_view = if app.show_plugin {
+                app.split_plugin_query()
+            } else {
+                None
+            };
+            if let Some((idx, rest)) = plugin_view {
                 let keyword = app
                     .plugins
                     .plugin(idx)
@@ -540,11 +546,7 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                     .plugin(idx)
                     .map(|p| p.name.clone())
                     .unwrap_or_default();
-                let entering = app.active_plugin != Some(idx);
                 plugin_header(app, ui, &name, &keyword);
-                if entering && app.plugin_error.is_none() {
-                    app.need_focus = true;
-                }
                 let ok = app.plugin_error.is_none()
                     && app.ensure_active_plugin(idx)
                     && plugin_page(app, ui, &keyword, &rest);
@@ -570,8 +572,12 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                         app.need_focus = false;
                     }
                 }
-                if app.active_plugin.is_some() || app.plugin_error.is_some() {
+                if app.show_plugin
+                    || app.active_plugin.is_some()
+                    || app.plugin_error.is_some()
+                {
                     app.end_plugin();
+                    app.show_plugin = false;
                     app.plugin_error = None;
                     app.plugin_error_keyword = None;
                 }
@@ -705,13 +711,14 @@ fn plugin_header(app: &mut LauncherApp, ui: &mut Ui<'_>, name: &str, keyword: &s
     }
 }
 
-/// Extension view region: query input row (old ExtensionInputElement position)
-/// above the plugin-drawn surface.
+/// Extension view region. Old Kite had no visible host query row here: the
+/// plugin header replaces the search bar and all typing goes straight to the
+/// plugin's own widgets (e.g. the JSON code editor). Arguments such as
+/// `json {"a":1}` or `timestamp md5 hello` are typed in the search box and
+/// passed to `ctx.query()` when Enter opens the plugin view.
 fn plugin_page(app: &mut LauncherApp, ui: &mut Ui<'_>, keyword: &str, rest: &str) -> bool {
     let t = ui.theme();
     let mut ok = true;
-    let mut changed = false;
-    let mut input_resp: Option<Response> = None;
     ui.container(
         Style::column()
             .w_fill()
@@ -720,28 +727,6 @@ fn plugin_page(app: &mut LauncherApp, ui: &mut Ui<'_>, keyword: &str, rest: &str
             .pb(10.0),
     )
     .children(|ui| {
-        ui.container(
-            Style::row()
-                .w_fill()
-                .h(34.0)
-                .px(4.0)
-                .gap(8.0)
-                .items_center(),
-        )
-        .children(|ui| {
-            ui.icon(IconName::Search)
-                .size(14.0)
-                .text_color(theme::dim(&t));
-            let input = ui
-                .text_input(&mut app.query)
-                .placeholder("输入扩展参数…")
-                .unframed()
-                .autofocus()
-                .w_fill();
-            let response = input.response();
-            changed = response.changed();
-            input_resp = Some(response);
-        });
         ui.container(
             Style::column()
                 .w_fill()
@@ -753,23 +738,11 @@ fn plugin_page(app: &mut LauncherApp, ui: &mut Ui<'_>, keyword: &str, rest: &str
                 .overflow_hidden(),
         )
         .children(|ui| {
-            if app.has_plugin_prefix() {
+            if app.show_plugin && app.has_plugin_prefix() {
                 ok = app.render_plugin_frame(ui, keyword, rest);
             }
         });
     });
-    if app.need_focus {
-        if let Some(resp) = &input_resp {
-            ui.focus(resp);
-            app.need_focus = false;
-        }
-    }
-    if changed {
-        app.cursor = 0;
-        app.plugin_error = None;
-        app.plugin_error_keyword = None;
-        app.recompute();
-    }
     ok
 }
 

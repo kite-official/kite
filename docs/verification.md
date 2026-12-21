@@ -155,6 +155,14 @@ PASSED
 - JSON 编辑器复核：`docs/screenshots/plugin-json.png` 与旧版 `old-shots/json-old-screenshot.png` 布局一致 —— 深色圆角编辑器面板、左侧行号 1–10 与 `⌄` 折叠箭头、Key 蓝（`#9CDCFE`）/String 橙（`#CE9178`）/Number 绿（`#B5CEA8`）/`true` 蓝紫（`#569CD6`）着色、底部 `this` + JS 过滤框 + 8 个图标工具按钮；编辑/折叠/选择/复制/IME/撤销与工具栏通过 43 个测试 + 离屏交互测试验证。
 - 各扩展仓库 `git status --short` 为空、旧项目名检索为 0；主仓库仍为 `kite_plugin_*` ABI，release 已含 Enter/点击打开扩展结果的修复。重建记录见 `docs/migration-decisions.md` D21。
 
+### 2.10 宿主交互修复（见 D22）
+
+- 删除插件视图内多余的宿主搜索参数行（`plugin_page` 只渲染插件内容；截图 `plugin-json.png` 等已重新生成）。
+- 新增 `show_plugin` 门控恢复旧版 Enter 打开语义并保留参数：离屏探针（真实字符注入）验证 `json `、`json {"a":1}`、`timestamp md5 hello` 输入期间停在搜索结果（`show_plugin=false`），Enter 后进入插件视图且 query 原样保留、插件激活（JSON 编辑器 v0.2.1 / 编码小助手 v0.2.1）、无 plugin error，Esc 返回搜索并清空。
+- 新增 `detached_seen_open` / `settings_seen_open` 闩锁，修复 `open_window` 请求排队期间被「用户关闭窗口」清理误判导致首次 Ctrl+D 弹出主页面、第二次才正常的问题。
+- 清掉 `D:\.cache\cargo\release` 里遗留的 3 个开发构建 `kite_ext_*.dll`（移到 `build-examples\stale-release-dlls\`），右下角「2 个扩展加载失败」提示不再出现。
+- `cargo test --workspace` 全绿、release 重建 0 warning、`git grep -i lumen` 为 0；Kite 已重启。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

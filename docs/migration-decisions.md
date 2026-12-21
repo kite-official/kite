@@ -28,6 +28,7 @@
 | D19 | ABI 命名彻底去第三方项目名（用户要求） | 导出符号改为 `kite_plugin_*`；全仓库清除外部项目名称；见下方 D19 | 中间版本 SDK 编译的 DLL 不兼容（未发布） |
 | D20 | 官方/本地扩展迁移到新 SDK（用户要求） | 6 个扩展仓库重写为 CPUI 立即模式 `Plugin`（v0.2.0），构建并安装到扩展目录；见下方 D20 | 单关键字限制、JSON 编辑器简化（无折叠/行号/逐 token 高亮） |
 | D21 | **重新迁移：所有扩展回归旧版布局/功能/样式（用户反馈）** | v0.2.1：JSON 自绘代码编辑器恢复语法着色/行号/折叠/底部工具栏/过滤/toast；monitor/hzero/codehelper/focus/color 按旧截图逐项对齐；见下方 D21 | 宿主 chrome/字体栅格化差异保留；单关键字不变 |
+| D22 | **宿主交互修复：去掉插件视图多余的宿主参数行；恢复 Enter 打开语义与参数透传；修复首次 Ctrl+D 显示主页面** | 见下方 D22（`show_plugin` 门控、`detached_seen_open`/`settings_seen_open` 闩锁） | 输入 `keyword ` 不再自动进入；需 Enter/点击扩展结果 |
 
 ---
 
@@ -198,6 +199,15 @@
 - 安装：停掉正在运行的 Kite → 上一版（第一轮 v0.2.0）6 个 DLL 备份到 `D:\Desktop\kite-official\extensions-backup-v0.2.0-20261221\`（原始 GPUI DLL 备份仍在 `extensions-backup-gpui-20261221\`）→ 新 v0.2.1（hzero 0.2.0）DLL 覆盖到 `%APPDATA%\Kite\extensions`。
 - 验证：`kite-preview`（debug 宿主，已含 `kite_plugin_*` ABI 与 Enter 修复）在 `KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions` 下六个关键字逐一输出 `plugin: … v0.2.1`（hzero v0.2.0）、无 `plugin error`；`plugin-{json,monitor,codehelper,focus,color,hzero}.png` 与 `settings-installed.png` 已用新版重新生成并肉眼与旧截图对照（JSON 行号/着色/折叠/底部工具栏布局与旧版一致；monitor 顶部按钮/卡片/满高进程面板；hzero 紧凑琥珀表单；codehelper 旧卡片与蓝描边复制按钮；focus 渐变主按钮与胶囊；color 近逐像素一致）。
 - 已知差异（源于新宿主/字体，不是扩展逻辑）：新宿主比旧版多扩展标签头下的一行搜索参数输入，内容区高度少约 30px；CPUI 字体栅格化与旧 GPUI Consolas 宽度略异（扩展内已做字距/列宽补偿）；旧版无浅色主题、新主题为对应浅色设计。JSON 详见 D21 表中的简化项（无横向滚动/拖选不自动滚动/无双击三击选词/Ctrl+方向键单字符/过滤框长文本截断/画布不暴露无障碍文本）。
+
+## D22. 宿主交互修复（用户截图反馈）
+
+1. **插件视图顶部多出的搜索参数行**：上一版 `plugin_page` 在扩展标签头下渲染了一行宿主 `TextInput`（搜索图标 + `json`），这是迁移初版为支持「`<keyword> <args>` 继续输入」而添加的宿主控件；旧版 GPUI Kite 进入扩展后顶部只有扩展标签 chip + `Esc 返回搜索` + 齿轮，下方直接是扩展内容（旧 `ExtensionInputElement` 是不可见的按键转发器）。该行既多余，又会在 `app.need_focus` 时用 `ui.focus` 抢走插件自绘输入控件的焦点。修复：删除 `plugin_page` 中的 TextInput 行、`changed` 重算与 focus 逻辑；插件视图直接渲染在 `px12/pb10` 内的圆角 8 面板里，键盘/IME/鼠标全部交给扩展自己的控件（JSON 编辑器自绘 `canvas.ime()`、codehelper 的 `text_input` 等）。
+2. **恢复旧版 Enter 打开语义 + 保留参数**：改为新增 `LauncherApp.show_plugin: bool` 门控：输入 `json`、`json `、`json {"a":1}`、`timestamp md5 hello` 时只更新普通搜索结果，不再因为 `split_plugin_query` 前缀匹配而自动切走搜索框（否则没有宿主参数行就无法输入参数）。按下 Enter / 点击扩展搜索结果时 `activate_item(Action::OpenExtension)`：若查询以 `<keyword> ` 开头则原样保留（原始大小写与参数）供 `ctx.query()` 使用（`json {"a":1}` 自动带入编辑器、`json url a=1&b=2`、`timestamp md5 hello` 切到哈希页并预填 `hello`）；否则（只输入了关键字/模糊前缀）写入 `"{keyword} "`。然后置 `show_plugin=true`、`need_focus=false`。Esc、扩展标签 ×、隐藏、关闭设置/分离窗口、禁用/卸载/重载扩展、重新显示主面板等都会清 `show_plugin`。`kite-preview --ext-keyword` 的 preview helper 同步置 `show_plugin=true`。
+   - 验证（临时 CPUI 离屏探针，注入真实字符事件，验证后已删除）：`json ` / `json {"a":1}` / `timestamp md5 hello` 输入中均 `show_plugin=false, active=None, results=1`；Enter 后 `show_plugin=true`、query 原样、active 分别为 JSON 编辑器 v0.2.1 / JSON 编辑器 v0.2.1 / 编码小助手 v0.2.1、无 plugin error；Esc 后 query 清空、show_plugin=false。
+3. **首次按 Ctrl+D 显示主页面（第二次才正常）**：原因 —— `App::update` 里 `detach_extension(app)` 调用 `app.open_window(kite-detached-N, ...)`（该请求由 CPUI 排队、稍后才真正创建窗口），而同一轮 `update` 紧接着执行「用户关闭窗口」清理：`if !app.windows().contains(&detached_window(idx)) { self.detached=None; self.end_plugin(); }`。`app.windows()` 此刻尚未包含新窗口 → 误判为用户已关闭 → 清掉 `detached` 状态；随后 CPUI 创建了 `kite-detached-1` 窗口，但 `App::ui` 按 `self.detached` 匹配窗口失败 → fallback 到 `main_ui`（所以第一次弹出的是主页面）。第二次 Ctrl+D 时该窗口已在 windows 列表中存在 → 清理检查通过 → 正常渲染 `detached_ui`。修复：新增 `detached_seen_open: bool` 闩锁 —— `detach_extension` 时置 false；`update` 中若 `app.windows().contains(&detached_window)` 置 true；只有 `seen_open && !contains` 才视为用户关闭并清理。`close_requested`、`show_main`、`open_settings`、`reload_extensions`、`uninstall_extension` 重置该闩锁。设置窗口也有同样竞态（`want_open_settings` 打开后同一轮 update 就检查存在性），同样新增 `settings_seen_open` 闩锁并在 `close_settings`/Ctrl+D 唤回/`close_requested` 等处复位。
+4. **截图右下角「2 个扩展加载失败」**：`%APPDATA%\Kite\extensions` 只有 6 个有效 v0.2.1 DLL，错误来自 exe 同目录的开发构建残留 `D:\.cache\cargo\release\kite_ext_{hello,legacy_extension,hzero_crypto}.dll`（此前 `cargo build examples` / 旧 hzero 构建落在共享 release 目标目录），被 `discover_extension_paths()` 的 `<exe_dir>/kite_ext_*.dll` 规则扫到：legacy 与旧 GPUI hzero 触发旧协议错误（2 个失败），hello 示例作为额外有效扩展被多加载。已把这 3 个构建残留移到 `D:\Desktop\kite-official\build-examples\stale-release-dlls\`；正式安装布局的 exe 旁不会出现这些开发产物。清理后 appdata 与 release 目录只含 6 个扩展。
+5. 验证汇总：`cargo test --workspace` 全绿（core 21 / launcher 26+1 ignored + home_scroll 1 / sdk 4 / doctest 1）；`cargo build --release --workspace` 0 warning；`kite-preview` 重新生成 6 张 `plugin-*.png`（已无宿主参数行，JSON 编辑器面板得到旧版整高）与 `settings-installed.png`；重启 Kite 后进程正常、无 `panic.log`。
 
 ## 其它行为细节（保守沿用旧版）
 

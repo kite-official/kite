@@ -1,6 +1,6 @@
 # Kite
 
-Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字 + 空格` 进入扩展提供的自定义界面。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
+Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字` 后按 Enter 进入扩展提供的自定义界面（关键字后可带参数）。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
 
 > **v0.4.0 扩展协议 v1（CPUI 0.4.2）——不兼容旧 GPUI 扩展！**
 > 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Kite 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`kite_plugin_*` 导出符号）。
@@ -25,7 +25,7 @@ Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写�
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换（也可点击搜索框下方的分类标签）；空查询网格同样按分类过滤。
-- **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。键入 `关键字 + 空格` 时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 删掉关键字 / 隐藏面板时调用 `destroy`；插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
+- **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。在搜索框输入 `关键字`（或 `关键字 参数`）并按 Enter / 点击扩展搜索结果时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 点扩展标签上的 × / 隐藏面板时调用 `destroy`。与旧版 Kite 一致：输入过程中不会自动跳转；进入插件后顶部只显示扩展标签头，**不再有宿主的搜索参数输入行**，键盘与鼠标输入直接交给扩展自己的控件（例如 JSON 代码编辑器、编码小助手的工具输入框）。插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
 - **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；分离窗口可继续输入扩展查询参数。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
 - **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
 - **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.2` / CPUI 0.4.2 立即模式，并按旧版截图回归了原本的布局、功能与样式**；各仓库已提交 v0.2.1（hzero 0.2.0），尚未 push。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，需等各仓库重新发布 Release）：
@@ -81,7 +81,7 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | --- | --- |
 | `Alt + Space`（可配置） | 唤起 / 隐藏面板；在 **设置 → 常规** 点击「录制新热键」可录制新的全局组合键 |
 | 输入文字 | 搜索应用、设置、扩展；或输入算式实时计算；中文输入法 / 选区 / Ctrl+A/V/C/X 均由 CPUI 输入框提供 |
-| 输入扩展关键字 | 安装扩展后输入 `关键字 + 空格`，例如 `mon ` 系统监控、`timer ` 番茄钟、`json ` JSON 编辑器、`hello ` 示例扩展 |
+| 输入扩展关键字 | 安装扩展后输入 `关键字` 并按 **Enter**（或点击搜索结果）进入：`mon` 系统监控、`timer` 番茄钟、`color` 色彩工作台、`json` JSON 编辑器、`timestamp` 编码小助手、`hzero` 加解密、`hello` 示例扩展。关键字后可直接带参数：`json {"a":1}`、`json url a=1&b=2`、`timestamp md5 hello`。输入期间不会自动跳转，Enter 才会进入插件视图；进入后输入直接由插件控件处理（无宿主参数行） |
 | `↑` / `↓`（空查询网格支持 `←` `→`） | 选择条目 / 结果 |
 | `Enter` | 打开选中项 / 进入扩展自定义界面；计算器模式下复制结果 |
 | `Tab` / `Shift + Tab` | 切换分类筛选：全部 / 应用 / 工具 / 设置 / 扩展 |
@@ -248,7 +248,7 @@ impl Plugin for Hello {
 export_plugin!(Hello);
 ```
 
-构建后得到 `kite_ext_hello.dll`，放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级 `extensions/`，或用 `KITE_PLUGIN_DIR` 指向它，然后在 Kite 输入 `hello ` 即可进入扩展界面。`examples/legacy-extension` 是旧 GPUI 协议测试夹具，用于验证宿主对旧 DLL 的明确不兼容提示。
+构建后得到 `kite_ext_hello.dll`，放进 `%APPDATA%\Kite\extensions`、`kite.exe` 同级 `extensions/`，或用 `KITE_PLUGIN_DIR` 指向它，然后在 Kite 搜索框输入 `hello` 并按 Enter 即可进入扩展界面。`examples/legacy-extension` 是旧 GPUI 协议测试夹具，用于验证宿主对旧 DLL 的明确不兼容提示。
 
 > 注意：`crates/kite-sdk/README.md` 与 `docs/migration-decisions.md` 是本轮 ABI 的权威说明；官网 `GUIDE.md` 的旧版 GPUI 内容将另行更新。`extensions/kite-ext-*` 是独立 git 仓库，本轮未迁移、未提交。
 
