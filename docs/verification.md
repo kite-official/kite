@@ -153,7 +153,7 @@ PASSED
 
 - 安装：停止运行中的 Kite → 第一轮 v0.2.0 的 6 个 DLL 备份到 `extensions-backup-v0.2.0-20261221\` → 新 DLL 覆盖 `%APPDATA%\Kite\extensions`。用 `kite-preview`（`KITE_PLUGIN_DIR=%APPDATA%\Kite\extensions`、隔离 `KITE_DATA_DIR`）逐一验证以上 6 行 `plugin:` 输出且无 `plugin error`；重新生成 `docs/screenshots/plugin-{json,monitor,codehelper,focus,color,hzero}.png`、`settings-installed.png` 并肉眼对照旧截图。
 - JSON 编辑器复核：`docs/screenshots/plugin-json.png` 与旧版 `old-shots/json-old-screenshot.png` 布局一致 —— 深色圆角编辑器面板、左侧行号 1–10 与 `⌄` 折叠箭头、Key 蓝（`#9CDCFE`）/String 橙（`#CE9178`）/Number 绿（`#B5CEA8`）/`true` 蓝紫（`#569CD6`）着色、底部 `this` + JS 过滤框 + 8 个图标工具按钮；编辑/折叠/选择/复制/IME/撤销与工具栏通过 43 个测试 + 离屏交互测试验证。
-- 各扩展仓库 `git status --short` 为空、`git grep -i lumen` 为 0；主仓库仍为 `kite_plugin_*` ABI，release 已含 Enter/点击打开扩展结果的修复。重建记录见 `docs/migration-decisions.md` D21。
+- 各扩展仓库 `git status --short` 为空、旧项目名检索为 0；主仓库仍为 `kite_plugin_*` ABI，release 已含 Enter/点击打开扩展结果的修复。重建记录见 `docs/migration-decisions.md` D21。
 
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
