@@ -31,6 +31,7 @@
 | D22 | **宿主交互修复：去掉插件视图多余的宿主参数行；恢复 Enter 打开语义与参数透传；修复首次 Ctrl+D 显示主页面** | 见下方 D22（`show_plugin` 门控、`detached_seen_open`/`settings_seen_open` 闩锁） | 输入 `keyword ` 不再自动进入；需 Enter/点击扩展结果 |
 | D23 | **v0.4.1：主窗口顶部 12px 拖动手柄；7-Zip Help（.chm）图标按可见面积择优** | 见下方 D23（`main_ui` 顶部 `.drag_window()`；`icons.rs` 候选打分，`.chm` 改用 48px EXTRALARGE 图标） | 图标缓存首次渲染耗时略增（几十 ms 级） |
 | D24 | **v0.4.2：路径型 `LaunchAppId` 支持「打开文件位置 / 以管理员身份运行」；收藏拖动排序修复** | 见下方 D24（`launch::app_id_path` / `supports_file_actions`；`home_body` 仅在 fresh press 创建 `FavoriteDrag`） | 真 UWP AUMID 仍不支持这两个动作；拖动仅限收藏项 |
+| D25 | **v0.4.3：启动期间保持当前搜索结果（不再闪回主页）；鼠标悬停时方向键仍可移动焦点** | 见下方 D25（启动中失焦/隐藏/重新呼出/Esc/× 都保留 query+results，失败在原结果上提示；`hover_sync` 只在 hover 项变化时同步 cursor） | 启动中 Backspace/输入清空 query 仍会让界面回到主页（用户主动编辑） |
 
 ---
 
@@ -228,6 +229,16 @@
    - 验证：新单元测试 `launch::tests::path_like_start_app_ids_support_file_actions`；离屏探针右键 Geek 结果（`--query Geek`）截图 `screenshots-work/probe/ctx-geek.png` 显示 收藏 / 打开文件位置 / 以管理员身份运行 三项；UI 仍显示「开始菜单 · 商店应用」副标题（与旧行为一致）。
 2. **主页收藏项拖动排序不可用**：`home_body` 在 `resp.pressed()` 为真时**每帧**重设 `app.favorite_drag = Some(FavoriteDrag { start: 当前指针, active:false, .. })`；CPUI 的 `Response::pressed()` 在整个按住期间（指针仍在同一格内）都为真，于是 `start` 每帧跟着指针走、距离永远到不了 6px 阈值，`active` 永远 false；拖到另一格时又被重置成 inactive，松手自然不排序。修复：只在 `app.favorite_drag.is_none()` 时（fresh press）创建拖动状态；之后按住移动/跨格/松手由 `main_ui` 顶部的状态机与 `home_body` 的 `fav_rects` 完成。新增确定性离屏回归测试 `crates/kite-launcher/tests/favorite_drag.rs`（合成 6 项、收藏前 3 项；模拟按下→格内移动 4 帧→移到目标格→松手）：验证拖动在格内越过阈值后 `active=true`、`start` 不被改写、松手后收藏顺序交换并提示「已调整收藏顺序」，再做一次向下拖动到第 3 位；修复前该测试失败（顺序不变）。
 3. **版本**：`0.4.1 → 0.4.2`（Cargo/README/官网/GUIDE 当前版本），tag `v0.4.2` 触发 CI Build + Release；扩展版本不变。
+
+## D25. v0.4.3：启动期间保持搜索结果；悬停时方向键仍可移动焦点（用户反馈）
+
+1. **「正在启动 xxx」期间程序回到主页显示**：
+   - 根因：旧版 `reset_session` 在隐藏/失焦时清空 `launching`；迁移后的 `reset_state_keep_session` 不清 `launching`。启动中窗口因新应用抢焦点而自动隐藏（focus-loss）、热键/Toggle 隐藏、或 `show_main` 重新呼出时会把 query 清空 → 主页，但 `launching` 仍为 `Some` → 于是出现「主页 + 正在启动 …」；启动中按 `Esc` 或点搜索框 × 清空 query 也会同屏；启动失败走 `show_main` 会清空 query 回到主页，而不是在原搜索结果上提示原因。
+   - 修复（`launcher.rs` / `ui.rs`）：启动中（`launching.is_some()`）①失焦分支只隐藏窗口，保留 query/results/launching；②`hide_main`（Toggle/热键隐藏）跳过 `reset_state_keep_session`；③`show_main` 设 `reset_session = launching.is_none()`——启动未完成时重新呼出保留原搜索 +「正在启动 …」，启动结束后下一次呼出照旧重置主页；④忽略 `Esc` 与搜索框 ×；⑤`LaunchDone Err` 若窗口已隐藏且设置未打开，直接 `show_window` + `focus_window` 恢复主窗（不经 `show_main` 的 reset），在原搜索结果上显示错误；`LaunchDone Ok` 仍隐藏（未隐藏时 `hide_main` 正常重置）。
+   - 实测（CUA 操作已安装 v0.4.3）：用失效快捷方式 OpenCode（失败路径）启动；启动期间发送 `Esc` → 仍停留在 `opencode` 搜索结果（修复前会清空回主页），随后错误提示显示在原结果底部；成功路径 7-Zip 仍显示「结果 + 正在启动 7-Zip」→ 启动完成后隐藏。`README` 的启动说明同步更新。
+2. **鼠标停在界面上时按方向键无法移动焦点**：`home_body` / `results_body` 每帧都把 `cursor` 强制设为当前 hover 项，方向键刚移动就被下一帧的 hover 拉回；旧版 GPUI `.on_hover` 只在指针进入/离开项时触发一次。修复：新增 `LauncherApp.hover_sync: Option<usize>` 记录上次 hover 同步到的索引；只有 hover 移到**不同**项时才把 cursor 设为该项（鼠标停在原项时方向键/Enter 正常移动/激活）；指针离开列表/网格（`hovered_index == None`）时清除记忆；`recompute()` 也重置 `hover_sync`。鼠标移到新项仍会立即选中（与旧版一致）。
+   - 回归测试：新增 `crates/kite-launcher/tests/home_hover_keyboard.rs`：18 项合成网格 + 收藏前 3 项；离屏指针 hover 收藏 #1 → `cursor=1`，Down → 7、Right → 8，连续帧不回落；移到收藏 #2 → `cursor=2`；移出网格后 Left → 1；结果列表 hover 第 1 行后 Down → 第 2 行并保持。修复前同逻辑会被 hover 拉回（v0.4.2 已用 CUA 实测复现：hover 第 2 行后 Down 仍停在该行）；修复后测试通过。
+3. **版本/发布**：`0.4.2 → 0.4.3`（Cargo/README/官网/GUIDE），tag `v0.4.3` 触发 CI Build + Release；扩展不变。
 
 ## 其它行为细节（保守沿用旧版）
 

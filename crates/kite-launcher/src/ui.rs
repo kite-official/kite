@@ -379,10 +379,18 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     if focused {
         app.ever_focused = true;
     } else if app.ever_focused && app.preview_window.is_none() {
-        app.reset_state_keep_session();
         app.ever_focused = false;
         app.need_focus = false;
         app.hidden = true;
+        if app.launching.is_some() {
+            // A launch is in flight: hide the panel but keep the query and
+            // results. If the job fails we restore this same view with the
+            // error in place; re-summoning mid-launch also keeps the results
+            // instead of flashing the home grid + "正在启动 …".
+            ui.hide_window();
+            return;
+        }
+        app.reset_state_keep_session();
         app.notice = None;
         app.plugin_error = None;
         app.plugin_error_keyword = None;
@@ -434,6 +442,9 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     } else if esc_pressed {
         if app.context_menu.take().is_some() {
             // Menu dismissed.
+        } else if app.launching.is_some() {
+            // Do not clear the query to the home grid while a launch is in
+            // flight: keep the results (and the launching indicator) visible.
         } else if !app.query.is_empty() {
             app.clear_query();
             app.need_focus = true;
@@ -556,9 +567,12 @@ pub(crate) fn main_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             } else {
                 let outcome = header(app, ui);
                 if outcome.clear_clicked {
-                    app.close_plugin_to_search(true);
-                    app.clear_query();
-                    app.need_focus = true;
+                    // Keep the current results while a launch is in flight.
+                    if app.launching.is_none() {
+                        app.close_plugin_to_search(true);
+                        app.clear_query();
+                        app.need_focus = true;
+                    }
                 } else if outcome.changed {
                     app.cursor = 0;
                     app.context_menu = None;
@@ -969,10 +983,18 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     }
 
     app.fav_rects = rects;
+    // Hover selects an item only when it moves onto a different one. If the
+    // pointer stays over a tile, arrow keys must be able to move the selection
+    // away without hover snapping it back every frame.
     if let Some(index) = hovered_index {
-        if app.cursor != index {
-            app.cursor = index;
+        if app.hover_sync != Some(index) {
+            app.hover_sync = Some(index);
+            if app.cursor != index {
+                app.cursor = index;
+            }
         }
+    } else if app.hover_sync.is_some() {
+        app.hover_sync = None;
     }
     if let Some(index) = activated {
         app.activate_index(ui, index);
@@ -1084,9 +1106,16 @@ fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     app.scroll_to_cursor = false;
     if let Some(index) = hovered_index {
         ui.set_cursor(CursorIcon::Pointer);
-        if app.cursor != index {
-            app.cursor = index;
+        // Same as the home grid: only a changed hover moves the selection, so
+        // keyboard navigation works while the pointer rests on a result row.
+        if app.hover_sync != Some(index) {
+            app.hover_sync = Some(index);
+            if app.cursor != index {
+                app.cursor = index;
+            }
         }
+    } else if app.hover_sync.is_some() {
+        app.hover_sync = None;
     }
     if let Some(index) = activated {
         app.activate_index(ui, index);

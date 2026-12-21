@@ -177,6 +177,12 @@ PASSED
 - **收藏拖动排序**：`home_body` 仅在 `favorite_drag.is_none()` 时创建拖动状态，修复按住期间每帧被 `resp.pressed()` 重置 `start/active` 的问题。新增 `tests/favorite_drag.rs`：合成 6 项 / 收藏前 3 项，离屏模拟按下→格内移动→移到目标→松手，断言顺序交换（0→1 与 0→2）并出现「已调整收藏顺序」提示；修复前失败、修复后通过。
 - 测试：core 22、launcher 27+1 ignored、favorite_drag 1、home_scroll 1、sdk 4、doctest 1+1 ignored 全绿；release 构建 0 warning；`kite 0.4.2 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.2` CI 成功并发布。
 
+### 2.13 v0.4.3 修复（D25）
+
+- 启动期间保持当前结果：`main_ui` 失焦在 `launching.is_some()` 时仅隐藏；`hide_main` 启动中不 reset；`show_main` 启动中不设 `reset_session`；启动中忽略 Esc 与 ×；`LaunchDone Err` 隐藏时直接恢复主窗（不 reset）并在原结果上显示错误。CUA 实测（已安装 v0.4.3）：失效快捷方式 OpenCode 启动期间按 Esc → 仍停留在 `opencode` 搜索结果，随后错误提示出现在原结果底部；7-Zip 成功路径仍为「结果 + 正在启动 7-Zip」→ 隐藏。
+- 悬停 + 方向键：新增 `hover_sync` 使 hover 只在进入不同项时同步 cursor。新离屏测试 `tests/home_hover_keyboard.rs`（网格 hover→Down/Right 不回落、换项仍选中、移出后 Left、结果列表 hover 后 Down 保持）通过；v0.4.2 已用 CUA 复现旧行为（hover 第 2 行后 Down 仍停在 hover 行）。
+- 测试：core 22、launcher 27+1 ignored、favorite_drag 1、home_hover_keyboard 1、home_scroll 1、sdk 4、doctest 1+1 ignored 全绿；release 0 warning；`kite 0.4.3 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.3` CI 成功并发布；本机安装目录已更新为 v0.4.3。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

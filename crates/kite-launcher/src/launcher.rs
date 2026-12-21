@@ -425,6 +425,11 @@ pub struct LauncherApp {
     /// `(favorite_index, rect)`.
     pub fav_rects: Vec<(usize, cpui::Rect)>,
     pub drag_was_down: bool,
+    /// Last hovered grid/result index that was synced into `cursor`.
+    /// Hover only moves the selection when it enters a *different* item, so
+    /// arrow keys still move focus while the pointer rests over the UI (the
+    /// old GPUI `on_hover` callback also fired only on enter/leave).
+    pub hover_sync: Option<usize>,
     /// Pending scroll reset for the settings window's scroll area.
     pub settings_scroll_top: bool,
 
@@ -550,6 +555,7 @@ impl LauncherApp {
             favorite_drag: None,
             fav_rects: Vec::new(),
             drag_was_down: false,
+            hover_sync: None,
             settings_scroll_top: false,
             preview_window: None,
             pending_open_settings: false,
@@ -765,6 +771,8 @@ impl LauncherApp {
     // -----------------------------------------------------------------------
 
     pub fn recompute(&mut self) {
+        // Results/index change: a stale hovered-index must not stick around.
+        self.hover_sync = None;
         let query = self.query.trim().to_string();
 
         if query.is_empty() {
@@ -2045,7 +2053,11 @@ impl LauncherApp {
         if self.hidden {
             return;
         }
-        self.reset_state_keep_session();
+        if self.launching.is_none() {
+            // While a launch is in flight keep the query/results: a failure
+            // must be able to restore the same view with the error in place.
+            self.reset_state_keep_session();
+        }
         self.ever_focused = false;
         self.need_focus = false;
         self.hidden = true;
@@ -2063,7 +2075,9 @@ impl LauncherApp {
             app.close_window(detached_window(detached.ext_index));
         }
         self.hidden = false;
-        self.reset_session = true;
+        // Mid-launch summon: keep the query/results so the panel does not
+        // flash the home grid while "正在启动 …" is still on screen.
+        self.reset_session = self.launching.is_none();
         self.need_focus = true;
         self.need_reposition = true;
         self.ever_focused = false;
@@ -2249,8 +2263,16 @@ impl LauncherApp {
                         }
                     }
                     Err(error) => {
-                        if self.hidden {
-                            self.show_main(app);
+                        if self.hidden && !self.settings_open {
+                            // Restore the panel without resetting the session:
+                            // keep showing the query/results the launch started
+                            // from, with the error notice in place (show_main
+                            // would clear the query and land on the home grid).
+                            self.hidden = false;
+                            self.ever_focused = false;
+                            self.need_focus = true;
+                            app.show_window(Window::MAIN);
+                            app.focus_window(Window::MAIN);
                         }
                         self.notice = Some(error);
                     }
