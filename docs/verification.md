@@ -183,6 +183,12 @@ PASSED
 - 悬停 + 方向键：新增 `hover_sync` 使 hover 只在进入不同项时同步 cursor。新离屏测试 `tests/home_hover_keyboard.rs`（网格 hover→Down/Right 不回落、换项仍选中、移出后 Left、结果列表 hover 后 Down 保持）通过；v0.4.2 已用 CUA 复现旧行为（hover 第 2 行后 Down 仍停在 hover 行）。
 - 测试：core 22、launcher 27+1 ignored、favorite_drag 1、home_hover_keyboard 1、home_scroll 1、sdk 4、doctest 1+1 ignored 全绿；release 0 warning；`kite 0.4.3 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.3` CI 成功并发布；本机安装目录已更新为 v0.4.3。
 
+### 2.14 v0.4.4 修复（D26）
+
+- 主页滚动/翻页时静止鼠标不再重置键盘选中：hover 同步改为按指针位置是否变化（`hover_pointer`），内容滚到静止指针下不会改 `cursor`；鼠标移动仍可选中其下项目。
+- 新离屏回归测试 `tests/home_keyboard_paging.rs`：130 项合成网格、鼠标停在索引 6 格上、连按 10 次 Down → cursor 12,18,…,66 不回落、48→96 自动翻页、`hover_pointer` 不变。修复前探针复现：滚动帧 cursor 被拉回 12/18…。
+- `home_hover_keyboard`（改用 `hover_pointer` 断言）、`favorite_drag`、`home_scroll` 均通过；`cargo test --workspace` 全绿、release 0 warning；`kite 0.4.4 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.4` CI 成功并发布；本机安装目录已更新为 v0.4.4。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

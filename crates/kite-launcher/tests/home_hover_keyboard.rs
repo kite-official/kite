@@ -94,7 +94,7 @@ fn arrow_keys_move_selection_while_mouse_hovers() {
         ctx.frame(&mut target, &mut app);
     }
     assert_eq!(app.cursor, 1, "hovering a cell selects it once");
-    assert_eq!(app.hover_sync, Some(1));
+    assert_eq!(app.hover_pointer, Some(c1));
 
     // Press Down while the pointer still rests on cell #1. The old code
     // snapped the cursor back to the hovered cell on the next frame.
@@ -105,7 +105,7 @@ fn arrow_keys_move_selection_while_mouse_hovers() {
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.cursor, 7, "hover must not snap the cursor back to cell #1");
     }
-    assert_eq!(app.hover_sync, Some(1), "hover index is remembered while the pointer rests");
+    assert_eq!(app.hover_pointer, Some(c1), "the pointer position is remembered while it rests");
 
     // Right also works while the pointer remains over cell #1.
     ctx.input.push_key(Key::Right);
@@ -120,15 +120,15 @@ fn arrow_keys_move_selection_while_mouse_hovers() {
     for _ in 0..2 {
         ctx.frame(&mut target, &mut app);
     }
-    assert_eq!(app.cursor, 2, "a changed hover moves the selection");
-    assert_eq!(app.hover_sync, Some(2));
+    assert_eq!(app.cursor, 2, "a moved pointer selects the new hovered item");
+    assert_eq!(app.hover_pointer, Some(c2));
 
     // Moving the mouse off the grid clears the hover memory; keyboard keeps working.
     ctx.input.pointer = Some((400.0, 20.0));
     for _ in 0..2 {
         ctx.frame(&mut target, &mut app);
     }
-    assert_eq!(app.hover_sync, None);
+    assert_eq!(app.hover_pointer, Some((400.0, 20.0)));
     ctx.input.push_key(Key::Left);
     ctx.frame(&mut target, &mut app);
     for _ in 0..2 {
@@ -146,7 +146,7 @@ fn arrow_keys_move_selection_while_mouse_hovers() {
     for _ in 0..3 {
         ctx.frame(&mut target, &mut app);
     }
-    assert_eq!(app.hover_sync, Some(0), "pointer should be over the first result row");
+    assert_eq!(app.hover_pointer, Some((300.0, 122.0)), "pointer should be over the first result row");
     ctx.input.push_key(Key::Down);
     ctx.frame(&mut target, &mut app);
     for _ in 0..3 {

@@ -31,7 +31,8 @@
 | D22 | **宿主交互修复：去掉插件视图多余的宿主参数行；恢复 Enter 打开语义与参数透传；修复首次 Ctrl+D 显示主页面** | 见下方 D22（`show_plugin` 门控、`detached_seen_open`/`settings_seen_open` 闩锁） | 输入 `keyword ` 不再自动进入；需 Enter/点击扩展结果 |
 | D23 | **v0.4.1：主窗口顶部 12px 拖动手柄；7-Zip Help（.chm）图标按可见面积择优** | 见下方 D23（`main_ui` 顶部 `.drag_window()`；`icons.rs` 候选打分，`.chm` 改用 48px EXTRALARGE 图标） | 图标缓存首次渲染耗时略增（几十 ms 级） |
 | D24 | **v0.4.2：路径型 `LaunchAppId` 支持「打开文件位置 / 以管理员身份运行」；收藏拖动排序修复** | 见下方 D24（`launch::app_id_path` / `supports_file_actions`；`home_body` 仅在 fresh press 创建 `FavoriteDrag`） | 真 UWP AUMID 仍不支持这两个动作；拖动仅限收藏项 |
-| D25 | **v0.4.3：启动期间保持当前搜索结果（不再闪回主页）；鼠标悬停时方向键仍可移动焦点** | 见下方 D25（启动中失焦/隐藏/重新呼出/Esc/× 都保留 query+results，失败在原结果上提示；`hover_sync` 只在 hover 项变化时同步 cursor） | 启动中 Backspace/输入清空 query 仍会让界面回到主页（用户主动编辑） |
+| D25 | **v0.4.3：启动期间保持当前搜索结果（不再闪回主页）；鼠标悬停时方向键仍可移动焦点** | 见下方 D25（启动中失焦/隐藏/重新呼出/Esc/× 都保留 query+results，失败在原结果上提示；hover 只在鼠标移动时同步） | 启动中 Backspace/输入清空 query 仍会让界面回到主页（用户主动编辑） |
+| D26 | **v0.4.4：主页滚到底部/翻页时，静止鼠标不再重置键盘选中位置** | 见下方 D26（hover 同步改为按指针位置是否变化，而非 hovered 索引是否变化；`hover_pointer` 替代 `hover_sync`） | 指针移动仍会选中其下项目；`recompute()` 后首次 hover 仍可选中 |
 
 ---
 
@@ -239,6 +240,14 @@
 2. **鼠标停在界面上时按方向键无法移动焦点**：`home_body` / `results_body` 每帧都把 `cursor` 强制设为当前 hover 项，方向键刚移动就被下一帧的 hover 拉回；旧版 GPUI `.on_hover` 只在指针进入/离开项时触发一次。修复：新增 `LauncherApp.hover_sync: Option<usize>` 记录上次 hover 同步到的索引；只有 hover 移到**不同**项时才把 cursor 设为该项（鼠标停在原项时方向键/Enter 正常移动/激活）；指针离开列表/网格（`hovered_index == None`）时清除记忆；`recompute()` 也重置 `hover_sync`。鼠标移到新项仍会立即选中（与旧版一致）。
    - 回归测试：新增 `crates/kite-launcher/tests/home_hover_keyboard.rs`：18 项合成网格 + 收藏前 3 项；离屏指针 hover 收藏 #1 → `cursor=1`，Down → 7、Right → 8，连续帧不回落；移到收藏 #2 → `cursor=2`；移出网格后 Left → 1；结果列表 hover 第 1 行后 Down → 第 2 行并保持。修复前同逻辑会被 hover 拉回（v0.4.2 已用 CUA 实测复现：hover 第 2 行后 Down 仍停在该行）；修复后测试通过。
 3. **版本/发布**：`0.4.2 → 0.4.3`（Cargo/README/官网/GUIDE），tag `v0.4.3` 触发 CI Build + Release；扩展不变。
+
+## D26. v0.4.4：主页滚到底部/翻页时静止鼠标重置键盘选中位置（用户反馈）
+
+- **现象**：主页按 `Down` 滚到底部（或自动加载下一页、滚出新的一行）时，键盘选中指示会跳到别的格/像被重置。
+- **根因**：D25 的 `hover_sync` 以「hovered 索引是否变化」判断 hover 是否发生。键盘/滚轮滚动会让不同的格子滑到**静止的鼠标指针**下面，`hovered_index` 每跨过一格就变一次 → 立刻把 `cursor` 设为指针下的格子；在底部自动加载（48→96 项）与滚动时尤其明显。纯键盘（鼠标不在网格上）没有此问题。离屏探针复现：鼠标停在 `(100,260)` 的索引 6 格上，连按 Down 时 cursor 应为 12,18,24,30,…，修复前在滚动开始时被拉回 12、下一次又拉回 18…。
+- **修复**：`LauncherApp.hover_sync` → `hover_pointer: Option<(f32,f32)>`（上一帧布局看到的指针位置）。`home_body` / `results_body` 每帧取 `pointer_now = ui.pointer()`，只在 `pointer_now != hover_pointer` 时把 `cursor` 设为当前 hover 项，然后更新 `hover_pointer`。指针不动时，无论内容是否滚到指针下、`hovered_index` 是否变化，都不改 `cursor`；鼠标真正移动后仍立即选中其下的项。`recompute()` 清空 `hover_pointer`，保证查询/结果集变化后首次 hover 仍能选中。
+- **回归测试**：新增 `crates/kite-launcher/tests/home_keyboard_paging.rs`：130 项合成网格，鼠标停在索引 6 的格上，连按 10 次 Down：cursor 依次 12,18,24,30,36,42,48,54,60,66 不回落，期间 48→96 自动加载下一页，`hover_pointer` 保持不变；修复前该序列会在滚动帧回落到 12/18…。`tests/home_hover_keyboard.rs` 的断言改为 `hover_pointer` 并继续通过（鼠标移动到另一格仍会选中；移出后 Left/Right 正常；结果列表 hover 后 Down 正常）；`favorite_drag`、`home_scroll` 回归通过。
+- **版本/发布**：`0.4.3 → 0.4.4`（Cargo/README/官网/GUIDE），tag `v0.4.4` 触发 CI Build + Release；扩展不变。
 
 ## 其它行为细节（保守沿用旧版）
 

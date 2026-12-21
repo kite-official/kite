@@ -802,6 +802,12 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let cols = (((width - 24.0 + GRID_GAP) / (GRID_CELL_W + GRID_GAP)).floor() as usize).max(1);
     app.grid_cols = cols;
     app.fav_rects.clear();
+    // Only a pointer that actually moved may move the selection. Keyboard
+    // scrolling slides different tiles under a stationary pointer; that must
+    // not pull the selection back to the tile under the cursor.
+    let pointer_now = ui.pointer();
+    let hover_pointer_moved = pointer_now != app.hover_pointer;
+    app.hover_pointer = pointer_now;
     let rows: Vec<(kite_core::search::SearchItem, Option<Bitmap>)> = app
         .results
         .iter()
@@ -983,18 +989,13 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     }
 
     app.fav_rects = rects;
-    // Hover selects an item only when it moves onto a different one. If the
-    // pointer stays over a tile, arrow keys must be able to move the selection
-    // away without hover snapping it back every frame.
+    // Hover selects an item only when the pointer actually moved. If the
+    // pointer rests over a tile, arrow keys (and keyboard/auto scrolling) must
+    // be able to move the selection away without hover snapping it back.
     if let Some(index) = hovered_index {
-        if app.hover_sync != Some(index) {
-            app.hover_sync = Some(index);
-            if app.cursor != index {
-                app.cursor = index;
-            }
+        if hover_pointer_moved && app.cursor != index {
+            app.cursor = index;
         }
-    } else if app.hover_sync.is_some() {
-        app.hover_sync = None;
     }
     if let Some(index) = activated {
         app.activate_index(ui, index);
@@ -1050,6 +1051,9 @@ fn align_menu(pos: (f32, f32)) -> (f32, f32) {
 
 fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let total = app.results.len();
+    let pointer_now = ui.pointer();
+    let hover_pointer_moved = pointer_now != app.hover_pointer;
+    app.hover_pointer = pointer_now;
     let rows: Vec<(kite_core::search::SearchItem, Option<Bitmap>)> = app
         .results
         .iter()
@@ -1106,16 +1110,11 @@ fn results_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     app.scroll_to_cursor = false;
     if let Some(index) = hovered_index {
         ui.set_cursor(CursorIcon::Pointer);
-        // Same as the home grid: only a changed hover moves the selection, so
-        // keyboard navigation works while the pointer rests on a result row.
-        if app.hover_sync != Some(index) {
-            app.hover_sync = Some(index);
-            if app.cursor != index {
-                app.cursor = index;
-            }
+        // Same as the home grid: only pointer movement moves the selection,
+        // so keyboard navigation works while the pointer rests on a result row.
+        if hover_pointer_moved && app.cursor != index {
+            app.cursor = index;
         }
-    } else if app.hover_sync.is_some() {
-        app.hover_sync = None;
     }
     if let Some(index) = activated {
         app.activate_index(ui, index);

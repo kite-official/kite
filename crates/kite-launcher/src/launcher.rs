@@ -425,11 +425,12 @@ pub struct LauncherApp {
     /// `(favorite_index, rect)`.
     pub fav_rects: Vec<(usize, cpui::Rect)>,
     pub drag_was_down: bool,
-    /// Last hovered grid/result index that was synced into `cursor`.
-    /// Hover only moves the selection when it enters a *different* item, so
-    /// arrow keys still move focus while the pointer rests over the UI (the
-    /// old GPUI `on_hover` callback also fired only on enter/leave).
-    pub hover_sync: Option<usize>,
+    /// Last pointer position seen by the home grid / result list layout.
+    /// Hover moves the selection only when the pointer actually moved, not
+    /// when keyboard scrolling slides a different item under a stationary
+    /// pointer (which used to snap the selection to the hovered tile after a
+    /// page of the home grid loaded).
+    pub hover_pointer: Option<(f32, f32)>,
     /// Pending scroll reset for the settings window's scroll area.
     pub settings_scroll_top: bool,
 
@@ -555,7 +556,7 @@ impl LauncherApp {
             favorite_drag: None,
             fav_rects: Vec::new(),
             drag_was_down: false,
-            hover_sync: None,
+            hover_pointer: None,
             settings_scroll_top: false,
             preview_window: None,
             pending_open_settings: false,
@@ -771,8 +772,9 @@ impl LauncherApp {
     // -----------------------------------------------------------------------
 
     pub fn recompute(&mut self) {
-        // Results/index change: a stale hovered-index must not stick around.
-        self.hover_sync = None;
+        // Results/index change: let the next frame treat the pointer as fresh,
+        // so hovering an item in the new list still selects it.
+        self.hover_pointer = None;
         let query = self.query.trim().to_string();
 
         if query.is_empty() {
