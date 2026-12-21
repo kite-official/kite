@@ -1,0 +1,21 @@
+[package]
+name = "kite-ext-hello"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Kite CPUI example extension (Lumen plugin ABI v1)"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Standalone crate: keep it out of the Kite launcher workspace.
+[workspace]
+
+[dependencies]
+kite-sdk = { path = "../../crates/kite-sdk" }
+cpui = "=0.4.2"
+
+[profile.release]
+opt-level = "s"
+strip = true

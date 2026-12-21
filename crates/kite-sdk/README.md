@@ -8,7 +8,7 @@
 - CPUI 版本：`CPUI_VERSION = "0.4.2"`（必须与宿主完全一致）
 
 > **重要：旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行，必须重写并重新编译。**
-> 旧版 `kite-sdk` 0.1 的扩展（只导出 `kite_extension_entry_v1`）会被新宿主识别为「旧版 GPUI 协议不兼容」，不会加载。详见文末[新旧对照表](#新旧对照表)。
+> 旧版 `kite-sdk` 0.1 的扩展（只导出 `kite_extension_entry_v1`）会被新宿主识别为「旧版 GPUI 协议不兼容」，不会加载。详见文末[新旧对照表](#9-新旧对照表)。
 
 ---
 
@@ -99,7 +99,7 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 
 1. 把生成的 `kite_ext_hello.dll` 复制到 Kite 的扩展目录（如 `%APPDATA%\Kite\extensions\` 或 `kite.exe` 同级的 `extensions\`），或设置环境变量 `KITE_PLUGIN_DIR` 指向 DLL 所在目录；
 2. 重启 Kite，在设置页的「扩展」卡片中确认已加载；
-3. 在搜索框输入 `hello `，按 `Enter` 或直接输入关键字进入插件。
+3. 在搜索框输入 `hello `（关键字 + 空格）即可进入插件；之后输入的文字就是 `ctx.query()`。
 
 > DLL 文件名由包名决定：`kite-ext-hello` → `kite_ext_hello.dll`。产物在 target 目录的 `release/` 下；若设置了 `CARGO_TARGET_DIR`，则在 `$CARGO_TARGET_DIR/release/`。
 
@@ -120,9 +120,9 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 
 | 符号 | 要求 |
 | --- | --- |
-| `lumen_plugin_abi_version()` | 必须等于 `ABI_VERSION`，即 **`1`** |
-| `lumen_plugin_cpui_version()` | 必须等于 `CPUI_VERSION`，即 **`"0.4.2"`**（与宿主编译所用 CPUI 完全一致） |
-| `lumen_plugin_manifest()` | `manifest.abi_version` 同样必须为 `1`，且 `id` / `name` / `keyword` 非空 |
+| `lumen_plugin_abi_version()` | 返回值必须等于 `ABI_VERSION`，即 **`1`** |
+| `lumen_plugin_cpui_version()` | 返回值必须等于 `CPUI_VERSION`，即 **`"0.4.2"`**（与宿主编译所用 CPUI 完全一致） |
+| `lumen_plugin_manifest()` | 必须可解析且非空：`id` / `name` / `keyword` 非空，`keyword` 为无空格的 ASCII 文本且不与其他已加载插件重复；`manifest.abi_version` 由 SDK 填入 `ABI_VERSION`（`1`） |
 
 任何一项不匹配或缺少必需符号，DLL 都不会被加载，宿主会在设置页的「扩展」卡片中给出错误原因。因此：
 
@@ -193,7 +193,7 @@ pub trait Plugin: 'static {
 | --- | --- |
 | `query() -> &str` | 用户输入中**关键字之后**、去掉前导空格的文本。例如输入 `hello qr code` 得到 `"qr code"`；只有关键字时为空串。 |
 | `copy_text(&str)` | 把文本复制到系统剪贴板；宿主显示确认 toast。 |
-| `open_url(&str)` | 用系统默认程序打开 URL 或文件路径（如 `https://…`、`mailto:…`、本地路径）。 |
+| `open_url(&str)` | 用系统默认程序打开链接。当前宿主只允许 `http://`、`https://` 与 `mailto:`，其他协议会被拒绝并提示。 |
 | `notify(&str)` | 在启动器底部显示一条短暂的 toast 提示。 |
 | `set_query(&str)` | 用给定文本替换搜索框中关键字之后的内容（并保持焦点）。 |
 | `close()` | 离开插件，返回普通搜索（清空查询）。 |
@@ -255,11 +255,14 @@ SDK 在 `create` 与 `render` 边界用 `std::panic::catch_unwind`（配合 `Ass
 | 返回值 | 含义 | 触发条件 |
 | --- | --- | --- |
 | `0` | 成功 | `Plugin::ui` 正常返回 |
-| `1` | 插件 panic | `Plugin::ui` 中发生 panic，已被 SDK 拦截；宿主记录错误、结束插件并回到普通搜索，提示「扩展发生内部错误（已安全拦截）」，**宿主不会崩溃** |
+| `1` | 插件 panic | `Plugin::ui` 中发生 panic，已被 SDK 拦截；宿主结束该插件实例并提示「扩展「名称」发生内部错误（已安全拦截）」，**宿主不会崩溃**；离开该关键字后回到普通搜索 |
 | `2` | 参数错误 | `instance` 或 `ui` 为空指针，或 `query_ptr/query_len` 不是合法 UTF-8 |
 
 `lumen_plugin_create`：`host` 为空指针，或 `Plugin::new` 中发生 panic 时返回空指针（宿主按创建失败处理）。
 `lumen_plugin_destroy`：空指针安全，只做正常的实例析构；**不要在 `Drop` 中 panic**（析构不在 `catch_unwind` 保护内）。
+
+> 构建插件时请保持默认的 `panic = "unwind"`，**不要在插件的 `[profile.release]` 里设置 `panic = "abort"`**，否则 `catch_unwind` 无法拦截 panic，返回码 `1` 的隔离保证会失效。
+> 另外，`cdylib` 会静态链接自己的 `std`，所以宿主通过 `std::panic::set_hook` 安装的钩子捕获不到插件内部的 panic（会走插件自己的默认钩子输出）；这是正常现象，宿主应以 `lumen_plugin_render` 的返回值（`1`）为准。
 
 示例：`examples/hello-plugin` 在 `ctx.query()` 包含 `panic` 时故意 `panic!("hello plugin test panic")`。输入 `hello panic` 即可验证：`lumen_plugin_render` 返回 `1`，宿主安全拦截并提示，而不是崩溃。
 
@@ -278,20 +281,22 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 - 示例 crate 是独立 workspace（Cargo.toml 带空的 `[workspace]` 表），不会被编进启动器 workspace；构建产物不要提交到仓库。
 - 如果要看插件导出了哪些符号，可用 `dumpbin /exports kite_ext_hello.dll`、`llvm-nm` 或 `objdump -p`；SDK 生成的符号见[导出符号表](#32-导出符号表)。
 
-安装位置（满足其一即可）：
+宿主按以下顺序发现 DLL（路径去重）：
 
-1. `%APPDATA%\Kite\extensions\`（扩展商店/拖入安装的默认目录）；
-2. `kite.exe` 同级的 `extensions\` 目录；
-3. 环境变量 `KITE_PLUGIN_DIR` 指向的目录（适合本地开发，改完 DLL 重启 Kite 即可）。
+1. 环境变量 `KITE_PLUGIN_DIR`：**设置后只扫描该目录**（覆盖其余发现逻辑，适合本地开发与自动化测试）；
+2. 环境变量 `KITE_EXTENSIONS_DIR`：未设置 `KITE_PLUGIN_DIR` 时首先扫描的目录；
+3. `%APPDATA%\Kite\extensions\*.dll`（或 `%KITE_DATA_DIR%\extensions\*.dll`；扩展商店/拖入安装的默认目录）；
+4. `kite.exe` 同级的 `extensions\*.dll`；
+5. `kite.exe` 同级的 `kite_ext_*.dll`（cargo 构建输出布局）。
 
-放置后重启 Kite，在 **设置 → 扩展** 中查看加载状态与错误；在搜索框输入 `hello ` 进入示例插件。开发期常见错误：
+放置 DLL 或设置环境变量后重启 Kite，在 **设置 → 扩展** 中查看加载状态与错误；在搜索框输入 `hello ` 进入示例插件。开发期常见错误：
 
 | 现象 | 可能原因 |
 | --- | --- |
-| 提示 ABI 版本不一致 | 插件不是用当前 `kite-sdk`（ABI v1）编译的，或旧版 GPUI DLL 未替换 |
-| 提示 CPUI 版本不一致 | 依赖不是 `cpui = "=0.4.2"`，或宿主与插件用了不同 CPUI 版本 |
+| 加载失败，ABI 版本校验不通过 | 插件不是用当前 `kite-sdk`（ABI v1）编译的，或旧版 GPUI DLL 未替换 |
+| 加载失败，CPUI 版本校验不通过 | 依赖不是 `cpui = "=0.4.2"`，或宿主与插件用了不同 CPUI 版本 |
 | 提示「旧版 GPUI 协议不兼容」 | DLL 只导出了 `kite_extension_entry_v1`，需要用新 SDK 重写并重新编译 |
-| 提示缺少符号 | `crate-type` 不是 `cdylib`，或没有调用 `export_plugin!` |
+| 加载失败，缺少必需符号 | `crate-type` 不是 `cdylib`，或没有调用 `export_plugin!` |
 | 输入关键字无反应 | `KEYWORD` 为空/含空格/大写，或与已加载插件重复；查看设置页错误 |
 
 ---
@@ -312,7 +317,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 | 多命令关键字列表：`CommandDescriptor.keyword` / `keywords` / `title` / `subtitle` / `icon` / `accent`，`ExtensionDescriptor::commands` | 单个 `KEYWORD` 常量 + `Plugin::ui` 自行处理剩余查询（`ctx.query()`） | 一个 DLL 只对应**一个**关键字；旧的「一个扩展多个命令 / 别名」需拆成多个 DLL，或在 `ui()` 内按 `ctx.query()` 自行分发。 |
 | `ExtensionHost::keyword()` / `ExtensionHost::args()` | `PluginCtx::query()` | 触发关键字固定为 `Plugin::KEYWORD`；`query()` 只返回关键字之后（去掉前导空格）的文本。 |
 | `ExtensionHost::copy_to_clipboard(cx, text)` / `close(cx)` / `notify(cx)` | `PluginCtx::copy_text(text)` / `close()` / `notify(text)` | 新 API 不再需要 `cx: &mut App`，直接在 `ui` 里调用 `ctx`。 |
-| （旧版无直接对应，需自行调用系统 Shell） | `PluginCtx::open_url(url)` | 新版由宿主提供打开链接/路径的服务；另有 `set_query` / `hide` / `host`。 |
+| （旧版无直接对应，需自行调用系统 Shell） | `PluginCtx::open_url(url)` | 新版由宿主打开 `http://` / `https://` / `mailto:` 链接；另有 `set_query` / `hide` / `host`。 |
 | `kite_sdk::gpui` 重导出、`kite_sdk::prelude::*` | 无；改为 `use cpui::{Ui, IconName, ...}` | 新版 SDK 不再重导出 UI 框架；`cpui` 是独立依赖（`=0.4.2`）。 |
 | `Extension` 是 GPUI view：`cx.listener(...)`、`cx.notify()`、定时任务、`canvas` 等；鼠标/键盘/IME 由宿主经 `kite_extension_input_v1` / `mouse_v1` / `caret_v1` 转发 | `Plugin` 是 CPUI 即时模式组件：交互由 CPUI 控件（`button().clicked()`、`text_input()`、`textarea()` 等）直接提供 | 新版不再需要事件转发符号；输入、焦点、鼠标、IME 均由 CPUI 与宿主处理。 |
 
@@ -342,7 +347,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 - **仅限可信 DLL**：插件与宿主同进程，panic 可以被拦截，但段错误、越界、未定义行为会直接拖垮 Kite。
 - **CPUI 版本必须精确一致**：`cpui = "=0.4.2"`，不要同时依赖两个不同版本的 CPUI（会导致 `Ui` 布局不一致）。
 - **只支持 Windows 10/11 x64**；插件使用 MSVC 工具链构建。
-- **持久化**：宿主不提供数据目录 API；需要保存数据的插件可自行写入 `%APPDATA%\Kite` 下自己的子目录（或 `std::env::temp_dir()`），并处理读写失败。
+- **持久化**：宿主不提供数据目录 API；需要保存数据的插件可自行写入 `%APPDATA%\Kite`（或 `%KITE_DATA_DIR%`）下自己的子目录，并处理读写失败。
 - **线程**：`new` / `ui` 在宿主 UI 线程上调用；不要在 `ui` 里阻塞等待，也不要让后台线程在实例销毁后访问插件状态。
 - **一个 DLL 一个插件**：一个 `cdylib` 只能调用一次 `export_plugin!`，对应一个 `Plugin` 实现。
 - **ID 与关键字**：`ID` 稳定唯一；`KEYWORD` 小写、无空格、不与其他已加载插件重复；`ctx.query()` 是关键字之后的原文（仅去掉前导空格），适合作为输入（如 `hello <内容>`）。

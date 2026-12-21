@@ -1,0 +1,17 @@
+[package]
+name = "kite-ext-legacy-extension"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Test fixture: a DLL that only exports the retired GPUI-protocol Kite extension entry point"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Standalone crate: keep it out of the Kite launcher workspace.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+strip = true
