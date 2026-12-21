@@ -1581,11 +1581,15 @@ impl LauncherApp {
                 };
                 let raw = self.query.trim().to_string();
                 let entered = raw.to_lowercase();
-                if entered == keyword || entered.starts_with(&format!("{keyword} ")) {
+                if entered.starts_with(&format!("{keyword} ")) {
                     // Already a `<keyword> ...` query: the plugin view activates
                     // on the next frame via `split_plugin_query`.
                     self.need_focus = true;
                 } else {
+                    // Pressing Enter on the extension's search result (typed
+                    // exactly `json`, or a fuzzy prefix) must enter the plugin:
+                    // `split_plugin_query` requires the `<keyword> ` prefix WITH
+                    // trailing whitespace, so normalize the query to `keyword `.
                     self.query = format!("{keyword} ");
                     self.cursor = 0;
                     self.recompute();
