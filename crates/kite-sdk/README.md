@@ -307,7 +307,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 | 旧版（GPUI，`kite-sdk` 0.1） | 新版（CPUI，`kite-sdk` 0.2 / ABI v1） | 说明 |
 | --- | --- | --- |
-| `kite_extension_entry_v1`（以及可选的 `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1`） | `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy` | 旧版是单一入口返回 `ExtensionDescriptor`；新版是一组固定的 `kite_plugin_*` C 符号，由 `export_plugin!` 自动生成。符号名沿用 Kite 插件 ABI v1，**不叫** `kite_plugin_*`。 |
+| `kite_extension_entry_v1`（以及可选的 `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1`） | `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy` | 旧版是单一入口返回 `ExtensionDescriptor`；新版是一组固定的 `kite_plugin_*` C 符号，由 `export_plugin!` 自动生成，宿主只识别这组 `kite_plugin_*` 导出符号。 |
 | `ExtensionDescriptor` | `PluginManifest` | 元数据：`id` / `name` / `keyword` / `description` / `version`；旧版的 `author`、`icon`、`accent`、`commands` 等字段取消。 |
 | `KiteStr` | `FfiStr` | 都是 `(ptr, len)` UTF-8 借用串；`from_static` 用法相同，读取改用 `unsafe { ffi_str.to_string() }`。 |
 | `HostHandle` / `HostCtx` | `HostApi` / `PluginCtx` | `HostApi` 是 `#[repr(C)]` 回调表（`Copy`）；`PluginCtx` 是每帧传给 `ui` 的安全封装（`query` / `copy_text` / `open_url` / `notify` / `set_query` / `close` / `hide` / `host`）。 |
