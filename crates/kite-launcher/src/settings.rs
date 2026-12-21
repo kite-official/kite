@@ -30,6 +30,36 @@ pub struct ExtensionSource {
     pub tag: String,
 }
 
+/// Appearance preference (settings → 常规 → 外观). Stored in `settings.json`
+/// as `"system"`, `"light"` or `"dark"`; older files without the field follow
+/// the system theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePref::System => "跟随系统",
+            ThemePref::Light => "浅色",
+            ThemePref::Dark => "深色",
+        }
+    }
+
+    pub fn to_appearance(self) -> cpui::Appearance {
+        match self {
+            ThemePref::System => cpui::Appearance::System,
+            ThemePref::Light => cpui::Appearance::Light,
+            ThemePref::Dark => cpui::Appearance::Dark,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Launch Kite automatically at sign-in (HKCU Run entry).
@@ -55,6 +85,9 @@ pub struct AppSettings {
     /// Shown first on the empty-query home grid.
     #[serde(default)]
     pub favorites: Vec<String>,
+    /// Light/dark/system appearance preference (backward compatible: missing → system).
+    #[serde(default)]
+    pub appearance: ThemePref,
 }
 
 impl Default for AppSettings {
@@ -67,6 +100,7 @@ impl Default for AppSettings {
             pending_replace: Vec::new(),
             extension_sources: Vec::new(),
             favorites: Vec::new(),
+            appearance: ThemePref::System,
         }
     }
 }

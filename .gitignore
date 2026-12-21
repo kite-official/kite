@@ -16,3 +16,5 @@
 /extensions/kite-ext-monitor/
 *.log
 *.zip
+__pycache__/
+*.pyc

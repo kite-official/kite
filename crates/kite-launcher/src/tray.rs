@@ -1,8 +1,8 @@
 //! System tray icon running on its own Win32 message loop thread.
 //!
 //! Left click shows the launcher; right click opens a small menu with
-//! show / settings / quit. Commands are forwarded to the GPUI thread through
-//! an `async_channel`.
+//! show / settings / quit. Commands are forwarded to the CPUI event loop
+//! through an `async_channel`.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -134,7 +134,7 @@ fn tray_thread(
         nid.uID = TRAY_UID;
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = TRAY_CALLBACK;
-        let icon = crate::hitkit::app_icon();
+        let icon = crate::icons::app_icon();
         nid.hIcon = if icon.is_null() {
             LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
         } else {

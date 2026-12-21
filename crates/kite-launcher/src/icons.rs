@@ -1,19 +1,18 @@
 //! Real application icons extracted from the Windows shell.
 //!
 //! Start Menu `.lnk` shortcuts and `shell:AppsFolder` entries are resolved to
-//! their `HICON`, converted to PNG bytes and cached as GPUI images. Loading is
-//! lazy (only the rows actually rendered are inspected) and cached per key.
+//! their `HICON`, converted to raw RGBA (32-bit BGRA DIB → RGBA, box-filtered
+//! to 64 px when larger) and cached as [`cpui::Bitmap`] values. Loading is lazy
+//! (only the rows actually rendered are inspected) and cached per key.
 
+use cpui::Bitmap;
 use kite_core::search::{Action, SearchItem};
-use kite_sdk::gpui::{Image, ImageFormat};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Arc;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HGDIOBJ,
 };
-use windows_sys::core::GUID;
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
@@ -25,46 +24,85 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
 };
-use std::path::Path;
+use windows_sys::core::GUID;
+
+/// The application icon (tray icon / window icon) loaded from `assets/kite.ico`
+/// next to the executable or in the repository `assets/` directory.
+pub fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_LOADFROMFILE, LoadImageW};
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                "assets/kite.ico",
+                "kite.ico",
+                "../assets/kite.ico",
+                "../../assets/kite.ico",
+            ] {
+                candidates.push(dir.join(rel));
+            }
+        }
+    }
+    candidates.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/kite.ico"));
+    for path in candidates {
+        if !path.exists() {
+            continue;
+        }
+        let w = wide(&path.to_string_lossy());
+        let handle = unsafe {
+            LoadImageW(
+                std::ptr::null_mut(),
+                w.as_ptr(),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_LOADFROMFILE,
+            )
+        };
+        if !handle.is_null() {
+            return handle;
+        }
+    }
+    std::ptr::null_mut()
+}
 
 pub struct AppIcons {
-    cache: HashMap<String, Option<Arc<Image>>>,
-    next_id: u64,
+    cache: HashMap<String, Option<Bitmap>>,
+}
+
+impl Default for AppIcons {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppIcons {
     pub fn new() -> Self {
         Self {
             cache: HashMap::new(),
-            next_id: 0,
         }
     }
 
     /// Returns the real icon for app entries, or `None` for other items / when
     /// extraction fails (the tinted glyph tile is used as fallback).
-    pub fn get(&mut self, item: &SearchItem) -> Option<Arc<Image>> {
+    pub fn get(&mut self, item: &SearchItem) -> Option<&Bitmap> {
         let (key, kind) = match &item.action {
-            Action::LaunchShortcut(path) => (format!("lnk:{}", path.to_lowercase()), IconKind::Shortcut(path)),
-            Action::LaunchAppId(app_id) => (format!("uwp:{}", app_id.to_lowercase()), IconKind::AppId(app_id)),
+            Action::LaunchShortcut(path) => {
+                (format!("lnk:{}", path.to_lowercase()), IconKind::Shortcut(path))
+            }
+            Action::LaunchAppId(app_id) => {
+                (format!("uwp:{}", app_id.to_lowercase()), IconKind::AppId(app_id))
+            }
             _ => return None,
         };
-        if let Some(cached) = self.cache.get(&key) {
-            return cached.clone();
+        if !self.cache.contains_key(&key) {
+            let bitmap = match kind {
+                IconKind::Shortcut(path) => icon_from_shortcut(path),
+                IconKind::AppId(app_id) => icon_from_app_id(app_id),
+            };
+            self.cache.insert(key.clone(), bitmap);
         }
-        let bytes = match kind {
-            IconKind::Shortcut(path) => icon_png_from_shortcut(path),
-            IconKind::AppId(app_id) => icon_png_from_app_id(app_id),
-        };
-        let result = bytes.map(|png| {
-            self.next_id += 1;
-            Arc::new(Image {
-                format: ImageFormat::Png,
-                bytes: png,
-                id: 0x4B49_5445_0000_0000 | self.next_id,
-            })
-        });
-        self.cache.insert(key, result.clone());
-        result
+        self.cache.get(&key).and_then(|entry| entry.as_ref())
     }
 }
 
@@ -174,10 +212,9 @@ fn utf16_to_string(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..len])
 }
 
-/// Edge length of cached app-icon PNGs. The UI draws icons at 36 logical
-/// pixels; 64 px keeps detailed icons (Zed, IDEA, ...) crisp on high-DPI
-/// displays instead of upscaling the shell's 32×32 large icon.
-const ICON_PNG_SIZE: u32 = 64;
+/// Edge length of cached app-icon bitmaps. The UI draws icons at ~36 logical
+/// pixels; 64 px keeps detailed icons crisp on high-DPI displays.
+const ICON_SIZE: u32 = 64;
 const IID_IIMAGE_LIST: GUID = GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
 const ILD_TRANSPARENT: u32 = 1;
 
@@ -234,38 +271,37 @@ unsafe fn shell_system_index(wide_path: &[u16], flags: u32) -> Option<i32> {
 
 /// Icon for a regular file (exe / dll / ico / ...), without the shortcut
 /// overlay badge that the shell adds to `.lnk` icons.
-fn icon_png_from_file(path: &str, icon_index: i32) -> Option<Vec<u8>> {
+fn icon_from_file(path: &str, icon_index: i32) -> Option<Bitmap> {
     let wide_path = wide(path);
     unsafe {
         // Ask for a 64 px icon directly so multi-resolution resources (most
-        // modern apps ship 48/64/256 px entries) are decoded at their native
-        // detail. `PrivateExtractIconsW` also honours explicit icon indexes.
+        // modern apps ship 48/64/256 px entries) are decoded at native detail.
         let mut large: HICON = std::ptr::null_mut();
         let mut icon_id = 0u32;
         let count = PrivateExtractIconsW(
             wide_path.as_ptr(),
             icon_index,
-            ICON_PNG_SIZE as i32,
-            ICON_PNG_SIZE as i32,
+            ICON_SIZE as i32,
+            ICON_SIZE as i32,
             &mut large,
             &mut icon_id,
             1,
             0,
         );
         if count > 0 && !large.is_null() {
-            let png = hicon_to_png(large);
+            let bitmap = hicon_to_bitmap(large);
             DestroyIcon(large);
-            if png.is_some() {
-                return png;
+            if bitmap.is_some() {
+                return bitmap;
             }
         }
         if icon_index == 0 {
             if let Some(index) = shell_system_index(&wide_path, 0) {
                 if let Some(hicon) = hicon_from_image_list(index) {
-                    let png = hicon_to_png(hicon);
+                    let bitmap = hicon_to_bitmap(hicon);
                     DestroyIcon(hicon);
-                    if png.is_some() {
-                        return png;
+                    if bitmap.is_some() {
+                        return bitmap;
                     }
                 }
             }
@@ -274,25 +310,25 @@ fn icon_png_from_file(path: &str, icon_index: i32) -> Option<Vec<u8>> {
             let mut large: HICON = std::ptr::null_mut();
             let count = ExtractIconExW(wide_path.as_ptr(), icon_index, &mut large, std::ptr::null_mut(), 1);
             if count > 0 && !large.is_null() {
-                let png = hicon_to_png(large);
+                let bitmap = hicon_to_bitmap(large);
                 DestroyIcon(large);
-                if png.is_some() {
-                    return png;
+                if bitmap.is_some() {
+                    return bitmap;
                 }
             }
         }
-        shell_icon_png(&wide_path)
+        shell_icon(&wide_path)
     }
 }
 
-unsafe fn shell_icon_png(wide_path: &[u16]) -> Option<Vec<u8>> {
+unsafe fn shell_icon(wide_path: &[u16]) -> Option<Bitmap> {
     unsafe {
         if let Some(index) = shell_system_index(wide_path, 0) {
             if let Some(hicon) = hicon_from_image_list(index) {
-                let png = hicon_to_png(hicon);
+                let bitmap = hicon_to_bitmap(hicon);
                 DestroyIcon(hicon);
-                if png.is_some() {
-                    return png;
+                if bitmap.is_some() {
+                    return bitmap;
                 }
             }
         }
@@ -307,13 +343,13 @@ unsafe fn shell_icon_png(wide_path: &[u16]) -> Option<Vec<u8>> {
         if ok == 0 || info.hIcon.is_null() {
             return None;
         }
-        let png = hicon_to_png(info.hIcon);
+        let bitmap = hicon_to_bitmap(info.hIcon);
         DestroyIcon(info.hIcon);
-        png
+        bitmap
     }
 }
 
-fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
+fn icon_from_shortcut(path: &str) -> Option<Bitmap> {
     ensure_com();
     // Expand `%SystemRoot%`-style variables that occasionally appear in shell
     // paths before asking the shell for the icon.
@@ -323,22 +359,22 @@ fn icon_png_from_shortcut(path: &str) -> Option<Vec<u8>> {
     // icon location) instead so app icons stay clean.
     if let Some((target, icon_location, icon_index)) = resolve_shortcut(&expanded) {
         let icon_location = expand_env(icon_location.trim());
-        if !icon_location.is_empty() && !Path::new(&icon_location).is_dir() {
-            if let Some(png) = icon_png_from_file(&icon_location, icon_index) {
-                return Some(png);
+        if !icon_location.is_empty() && !std::path::Path::new(&icon_location).is_dir() {
+            if let Some(bitmap) = icon_from_file(&icon_location, icon_index) {
+                return Some(bitmap);
             }
         }
         let target = expand_env(target.trim());
-        if !target.is_empty() && Path::new(&target).exists() {
-            if let Some(png) = icon_png_from_file(&target, 0) {
-                return Some(png);
+        if !target.is_empty() && std::path::Path::new(&target).exists() {
+            if let Some(bitmap) = icon_from_file(&target, 0) {
+                return Some(bitmap);
             }
         }
     }
-    unsafe { shell_icon_png(&wide(&expanded)) }
+    unsafe { shell_icon(&wide(&expanded)) }
 }
 
-fn icon_png_from_app_id(app_id: &str) -> Option<Vec<u8>> {
+fn icon_from_app_id(app_id: &str) -> Option<Bitmap> {
     ensure_com();
     let target = wide(&format!("shell:AppsFolder\\{app_id}"));
     unsafe {
@@ -357,13 +393,10 @@ fn icon_png_from_app_id(app_id: &str) -> Option<Vec<u8>> {
         // crisp on high-DPI displays.
         if let Some(index) = shell_system_index_ptr(pidl as *const u16, SHGFI_PIDL) {
             if let Some(hicon) = hicon_from_image_list(index) {
-                let png = hicon_to_png(hicon);
+                let bitmap = hicon_to_bitmap(hicon);
                 DestroyIcon(hicon);
                 CoTaskMemFree(pidl as *mut c_void);
-                if png.is_some() {
-                    return png;
-                }
-                return None;
+                return bitmap;
             }
         }
         let mut info: SHFILEINFOW = std::mem::zeroed();
@@ -378,9 +411,9 @@ fn icon_png_from_app_id(app_id: &str) -> Option<Vec<u8>> {
         if ok == 0 || info.hIcon.is_null() {
             return None;
         }
-        let png = hicon_to_png(info.hIcon);
+        let bitmap = hicon_to_bitmap(info.hIcon);
         DestroyIcon(info.hIcon);
-        png
+        bitmap
     }
 }
 
@@ -412,15 +445,14 @@ fn expand_env(path: &str) -> String {
     out
 }
 
-/// Convert an `HICON` into PNG bytes (32-bit BGRA DIB -> RGBA -> PNG).
-unsafe fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
+/// Convert an `HICON` into a CPUI [`Bitmap`] (32-bit BGRA DIB → RGBA).
+unsafe fn hicon_to_bitmap(hicon: HICON) -> Option<Bitmap> {
     unsafe {
         let mut info: ICONINFO = std::mem::zeroed();
         if GetIconInfo(hicon, &mut info) == 0 {
             return None;
         }
         let result = convert_icon_bitmaps(&info);
-
         if !info.hbmColor.is_null() {
             DeleteObject(info.hbmColor as HGDIOBJ);
         }
@@ -431,7 +463,7 @@ unsafe fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
     }
 }
 
-unsafe fn convert_icon_bitmaps(info: &ICONINFO) -> Option<Vec<u8>> {
+unsafe fn convert_icon_bitmaps(info: &ICONINFO) -> Option<Bitmap> {
     unsafe {
         if info.hbmColor.is_null() {
             return None;
@@ -514,25 +546,61 @@ unsafe fn convert_icon_bitmaps(info: &ICONINFO) -> Option<Vec<u8>> {
         }
         DeleteDC(hdc);
 
-        let mut image = image::RgbaImage::from_raw(width as u32, height as u32, buffer)?;
-        // Downscale 256 px jumbo icons to the cached size; never upscale a
-        // 32 px fallback (the UI scales it itself).
-        let longest = image.width().max(image.height());
-        if longest > ICON_PNG_SIZE {
-            let scale = ICON_PNG_SIZE as f32 / longest as f32;
-            let new_width = ((image.width() as f32 * scale).round() as u32).max(1);
-            let new_height = ((image.height() as f32 * scale).round() as u32).max(1);
-            image = image::imageops::resize(
-                &image,
-                new_width,
-                new_height,
-                image::imageops::FilterType::Lanczos3,
-            );
+        let (w, h) = (width as u32, height as u32);
+        // Downscale 256 px jumbo icons to the cached size; never upscale.
+        let longest = w.max(h);
+        if longest > ICON_SIZE {
+            let scale = ICON_SIZE as f32 / longest as f32;
+            let new_w = ((w as f32 * scale).round() as u32).max(1);
+            let new_h = ((h as f32 * scale).round() as u32).max(1);
+            let resized = box_resize_rgba(&buffer, w, h, new_w, new_h);
+            Bitmap::from_rgba(new_w, new_h, resized)
+        } else {
+            Bitmap::from_rgba(w, h, buffer)
         }
-        let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .ok()?;
-        Some(png)
+    }
+}
+
+/// Simple area-average downscale for RGBA buffers (no external image crate).
+fn box_resize_rgba(src: &[u8], w: u32, h: u32, new_w: u32, new_h: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (new_w * new_h * 4) as usize];
+    for y in 0..new_h {
+        let sy0 = (y as u64 * h as u64 / new_h as u64) as u32;
+        let sy1 = (((y + 1) as u64 * h as u64 / new_h as u64) as u32).max(sy0 + 1);
+        for x in 0..new_w {
+            let sx0 = (x as u64 * w as u64 / new_w as u64) as u32;
+            let sx1 = (((x + 1) as u64 * w as u64 / new_w as u64) as u32).max(sx0 + 1);
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for sy in sy0..sy1.min(h) {
+                for sx in sx0..sx1.min(w) {
+                    let idx = ((sy * w + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += src[idx + c] as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            let dst = ((y * new_w + x) * 4) as usize;
+            for c in 0..4 {
+                out[dst + c] = (sum[c] / count) as u8;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_resize_averages_blocks() {
+        let src = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 100, 100, 100, 255, 200, 200, 200, 255,
+        ];
+        let out = box_resize_rgba(&src, 2, 2, 1, 1);
+        assert_eq!(out, vec![138u8, 138, 75, 255]);
     }
 }

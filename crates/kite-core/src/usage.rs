@@ -7,6 +7,14 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn config_dir() -> PathBuf {
+    // Launcher-level data directory override (used by isolated test runs and
+    // portable setups). Only takes effect when the variable is set and
+    // non-empty; the default remains `%APPDATA%\Kite`.
+    if let Some(dir) = std::env::var_os("KITE_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         return PathBuf::from(appdata).join("Kite");
     }
@@ -14,6 +22,11 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("KITE_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir).join("cache");
+        }
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         return PathBuf::from(local).join("Kite").join("cache");
     }

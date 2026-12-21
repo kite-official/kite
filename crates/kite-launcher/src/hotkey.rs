@@ -1,8 +1,9 @@
 //! Configurable system-wide hotkey built on Win32 `RegisterHotKey`.
 //!
-//! GPUI itself has no global-hotkey abstraction, so the hotkey is registered
-//! on a dedicated message-loop thread that pushes each press into an async
-//! channel consumed by the UI's foreground task. Re-registering posts
+//! CPUI has no global-hotkey abstraction, so the hotkey is registered on a
+//! dedicated message-loop thread that pushes each press into an async channel
+//! consumed (and forwarded into the app event queue) by the CPUI event loop.
+//! Re-registering posts
 //! `WM_QUIT` to the previous thread (which unregisters its hotkey before
 //! exiting) and starts a fresh thread for the new combination.
 
@@ -25,34 +26,6 @@ const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 
 /// Default summon combination.
 pub const DEFAULT_HOTKEY: &str = "alt+space";
-
-/// Keys produced by GPUI when Shift turns an unshifted key into a symbol
-/// (for example `Shift + 1` arrives as `!` with the shift modifier cleared).
-/// Mapping them back keeps the stored config layout-independent and usable by
-/// `RegisterHotKey`, which only accepts virtual-key codes.
-const SHIFTED_SYMBOLS: &[(&str, &str)] = &[
-    ("!", "1"),
-    ("@", "2"),
-    ("#", "3"),
-    ("$", "4"),
-    ("%", "5"),
-    ("^", "6"),
-    ("&", "7"),
-    ("*", "8"),
-    ("(", "9"),
-    (")", "0"),
-    ("~", "`"),
-    ("_", "-"),
-    ("+", "="),
-    ("{", "["),
-    ("}", "]"),
-    ("|", "\\"),
-    (":", ";"),
-    ("\"", "'"),
-    ("<", ","),
-    (">", "."),
-    ("?", "/"),
-];
 
 /// A parsed global hotkey: modifiers plus one base key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,26 +78,51 @@ impl Hotkey {
         Some(hotkey)
     }
 
-    /// Build a hotkey from a GPUI keystroke captured in the recorder.
+    /// Build a hotkey from a CPUI shortcut captured in the recorder.
+    /// `win` is the state of the Windows/Super key sampled with `GetAsyncKeyState`
+    /// at capture time (CPUI 0.4.2 does not surface the Super modifier on Windows).
     /// Returns `None` when the key cannot be represented by `RegisterHotKey`.
-    pub fn from_keystroke(keystroke: &kite_sdk::gpui::Keystroke) -> Option<Self> {
-        let ctrl = keystroke.modifiers.control;
-        let alt = keystroke.modifiers.alt;
-        let mut shift = keystroke.modifiers.shift;
-        let win = keystroke.modifiers.platform;
-
-        let raw = keystroke.key.to_ascii_lowercase();
-        let key = if let Some((_, base)) = SHIFTED_SYMBOLS.iter().find(|(symbol, _)| *symbol == raw) {
-            shift = true;
-            normalize_key(base)?
-        } else {
-            normalize_key(&raw)?
+    pub fn from_shortcut(shortcut: &cpui::Shortcut, win: bool) -> Option<Self> {
+        use cpui::{Key, KeyCode};
+        let raw = match shortcut.key {
+            KeyCode::Char(c) => c.to_ascii_lowercase().to_string(),
+            KeyCode::Named(key) => match key {
+                Key::Backspace => "backspace",
+                Key::Delete => "delete",
+                Key::Insert => "insert",
+                Key::Left => "left",
+                Key::Right => "right",
+                Key::Up => "up",
+                Key::Down => "down",
+                Key::Home => "home",
+                Key::End => "end",
+                Key::Enter => "enter",
+                Key::Tab => "tab",
+                Key::Space => "space",
+                Key::Escape => "escape",
+                Key::PageUp => "pageup",
+                Key::PageDown => "pagedown",
+                Key::F1 => "f1",
+                Key::F2 => "f2",
+                Key::F3 => "f3",
+                Key::F4 => "f4",
+                Key::F5 => "f5",
+                Key::F6 => "f6",
+                Key::F7 => "f7",
+                Key::F8 => "f8",
+                Key::F9 => "f9",
+                Key::F10 => "f10",
+                Key::F11 => "f11",
+                Key::F12 => "f12",
+                _ => return None,
+            }
+            .to_string(),
         };
-
+        let key = normalize_key(&raw)?;
         Some(Self {
-            ctrl,
-            alt,
-            shift,
+            ctrl: shortcut.mods.ctrl,
+            alt: shortcut.mods.alt,
+            shift: shortcut.mods.shift,
             win,
             key,
         })
