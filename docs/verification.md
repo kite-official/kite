@@ -161,7 +161,7 @@ PASSED
 - 新增 `show_plugin` 门控恢复旧版 Enter 打开语义并保留参数：离屏探针（真实字符注入）验证 `json `、`json {"a":1}`、`timestamp md5 hello` 输入期间停在搜索结果（`show_plugin=false`），Enter 后进入插件视图且 query 原样保留、插件激活（JSON 编辑器 v0.2.1 / 编码小助手 v0.2.1）、无 plugin error，Esc 返回搜索并清空。
 - 新增 `detached_seen_open` / `settings_seen_open` 闩锁，修复 `open_window` 请求排队期间被「用户关闭窗口」清理误判导致首次 Ctrl+D 弹出主页面、第二次才正常的问题。
 - 清掉 `D:\.cache\cargo\release` 里遗留的 3 个开发构建 `kite_ext_*.dll`（移到 `build-examples\stale-release-dlls\`），右下角「2 个扩展加载失败」提示不再出现。
-- `cargo test --workspace` 全绿、release 重建 0 warning、`git grep -i lumen` 为 0；Kite 已重启。
+- `cargo test --workspace` 全绿、release 重建 0 warning、旧项目名检索为 0；Kite 已重启。
 
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
