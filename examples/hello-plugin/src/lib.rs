@@ -1,10 +1,10 @@
 //! Kite CPUI 示例扩展 —— 关键字 `hello `。
 //!
-//! 演示 Lumen 插件 ABI v1 的最小实现：`HelloPlugin` 通过 `kite_sdk` 的 [`Plugin`] trait
+//! 演示 Kite 插件 ABI v1 的最小实现：`HelloPlugin` 通过 `kite_sdk` 的 [`Plugin`] trait
 //! 绘制 CPUI 界面，并使用 [`PluginCtx`] 提供的宿主服务（复制、打开链接、关闭扩展）。
 //!
 //! 输入 `hello panic` 会在 `ui` 中故意 panic，用来验证宿主的 panic 隔离：
-//! `lumen_plugin_render` 应返回 `1`，宿主应安全拦截并提示，而不是崩溃。
+//! `kite_plugin_render` 应返回 `1`，宿主应安全拦截并提示，而不是崩溃。
 
 use cpui::Ui;
 use kite_sdk::{HostApi, Plugin, PluginCtx, export_plugin};
@@ -30,7 +30,7 @@ impl Plugin for HelloPlugin {
         let query = ctx.query();
 
         // 故意触发 panic：`hello panic` 时宿主应报告「扩展发生内部错误（已安全拦截）」。
-        // SDK 在 `lumen_plugin_render` 里用 `catch_unwind` 拦截，返回码为 1。
+        // SDK 在 `kite_plugin_render` 里用 `catch_unwind` 拦截，返回码为 1。
         if query.contains("panic") {
             panic!("hello plugin test panic");
         }

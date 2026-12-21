@@ -12,7 +12,7 @@
 1. **旧版没有“分类 Tab / 筛选”**。`launcher.rs` 里出现的 `Tab` 只有设置页的三个标签（`SettingsTab`）和扩展视图顶部的标题 chip；`main.rs:85-105` 的 17 个 `KeyBinding` 没有任何 `tab` / `shift-tab`，`actions.rs` 也没有对应 action。结果行只画一个只读分类 chip（`Category::label()`，`render_body` 5001-5016）。README 第 24、67 行宣称的“Tab / Shift+Tab 切换 全部/应用/工具/设置/扩展”是**文档漂移**；§8 的这项是**净新增功能**，需先定“命令 / 计算”两类怎么归类、是否保留“全部”。
 2. **旧版设置页不是新的 GPUI 窗口**：它是在**同一个窗口**里切换 `settings_open`，再用 `hitkit::set_standalone_window(true)` 把该窗口改成“任务栏有入口、普通 z-order、失焦不隐藏”的独立窗口样式，并把高度从 514 拉到 684（`open_settings` 2068-2097、`close_settings` 2099-2118、`hitkit.rs:260-288`）。旧版**唯一**新建顶层窗口的路径是扩展的 `Ctrl+D`（`on_detach` 2378-2432，`DetachedExtension` 实体）。
 3. **旧版只有一套深色主题**（`theme.rs`，冷色 navy + 紫→青 accent），没有浅色主题/主题切换；§8 与目标架构要求的深浅双主题是新工作。
-4. **旧扩展是“进程内 GPUI 实体 + 跨 DLL 的 Rust 类型”**：ABI 1.2（`0x0001_0002`），导出 `kite_extension_entry_v1` 与可选的 `kite_extension_input_v1` / `_caret_v1` / `_mouse_v1`，通过 `&mut App` / `&mut Window` 回调直接在宿主窗口里渲染 `AnyElement`。旧 DLL 无法在新 CPUI 宿主运行；新加载器必须对“只有旧入口、没有 `lumen_plugin_*`”的 DLL 报“旧版 GPUI 协议，请升级到 CPUI 版本”（prompt §2/§4）。
+4. **旧扩展是“进程内 GPUI 实体 + 跨 DLL 的 Rust 类型”**：ABI 1.2（`0x0001_0002`），导出 `kite_extension_entry_v1` 与可选的 `kite_extension_input_v1` / `_caret_v1` / `_mouse_v1`，通过 `&mut App` / `&mut Window` 回调直接在宿主窗口里渲染 `AnyElement`。旧 DLL 无法在新 CPUI 宿主运行；新加载器必须对“只有旧入口、没有 `kite_plugin_*`”的 DLL 报“旧版 GPUI 协议，请升级到 CPUI 版本”（prompt §2/§4）。
 5. **旧版所有键盘逻辑都是 GPUI action + `KeyBinding`**（`main.rs:85-105` → `actions.rs:5-26` → `launcher.rs` 的 `on_up` / `on_down` / `on_activate` / `on_dismiss` / `on_backspace` / `on_delete` / `on_left` / `on_right` / `on_select_left` / `on_select_right` / `on_select_all` / `on_home` / `on_end` / `on_paste` / `on_copy` / `on_cut` / `on_detach`）；搜索框由自定义 `InputElement` + `EntityInputHandler`（`input_element.rs:405-588`、`launcher.rs:5530-5812`）实现。CPUI 下要全部改为 `ui.take_key` / 输入框 `Response` 的显式处理。
 6. **基线数据精确计数**（`kite-core/src/settings_data.rs`，main）：`settings_pages()` 共 **58** 条 = **57** 个 `ms-settings:` URI + 1 个 `msinfo32.exe`；`system_tools()` **22** 条；`builtin_commands()` **2** 条（“打开 Kite 设置”“隐藏 Kite 到托盘”）。README/提示词里的“约 58 个 `ms-settings:`、22 个系统工具”是四舍五入后的说法。
 7. **基线测试 hook 只有**：`KITE_TEST_MODE`、`KITE_TEST_HOTKEY`、`KITE_TEST_DROP`、`KITE_TEST_OPEN_SETTINGS`、`KITE_EXTENSIONS_DIR`；参数只有 `--hidden`、`--tray`、`--wait-pid=`。`--no-hotkey`、`--version`、`KITE_DATA_DIR`、`KITE_PLUGIN_DIR` 都是 prompt 新增要求，旧代码里没有。`KITE_EXTENSIONS_DIR` 在旧版是**独占**发现（设了就**只**扫该目录，`plugins.rs:214-226`），不是“再加一个目录”。
@@ -147,10 +147,10 @@ main.rs
 | 分类筛选 | **不存在**（无 Tab 绑定、无过滤状态、无过滤 UI） | README 24/67 行、prompt §3/§8 说 Tab/Shift+Tab 切换 全部/应用/工具/设置/扩展 | 净新增；在 `docs/migration-decisions.md` 定语义（见 §7 第 6 项） |
 | 设置“独立窗口” | 同一窗口 + `WS_EX_APPWINDOW`/非 topmost + 高度 684；只有 `Ctrl+D` 才 `open_window` | “设置独立窗口/和 Ctrl+D 一致” | 新实现按 Phase 2 决策（多窗口或页面模式），但需保留“失焦不隐藏、可拖入文件、置顶/最小化/关闭”的行为 |
 | 设置标签名 | 标签：“通用 / 扩展管理 {N} / 扩展商店”；“常规”只是通用页内的小节标题 | prompt §8 写“常规” | 新 UI 保持既有文案，至少不应无谓改名 |
-| 主题 | 只有深色 | 目标要深浅双主题（Lumen 暖纸/深锌） | 新主题需设计浅色；旧截图仅作深色对照 |
+| 主题 | 只有深色 | 目标要深浅双主题（参考实现 暖纸/深锌） | 新主题需设计浅色；旧截图仅作深色对照 |
 | `KITE_EXTENSIONS_DIR` | 设置后**独占**发现 | prompt §4 写成“目录顺序保留：`KITE_EXTENSIONS_DIR` → `%APPDATA%` → ...”，可能被理解为叠加 | 建议保留“设了就只看它”的隔离语义（测试需要），在 decisions 记录 |
 | `KITE_DATA_DIR` / `KITE_PLUGIN_DIR` / `--no-hotkey` / `--version` | 不存在 | prompt §2/§4 新要求 | 新增；`KITE_DATA_DIR` 需决定在 launcher 层覆盖 `kite_core::usage::config_dir()` 的方式（kite-core 尽量不动） |
-| 旧扩展 | 只有 `kite_extension_*` | 必须报“旧版 GPUI 协议，请升级到 CPUI 版本” | 新加载器专门检测旧入口，不能报“缺少 lumen_plugin_abi_version” |
+| 旧扩展 | 只有 `kite_extension_*` | 必须报“旧版 GPUI 协议，请升级到 CPUI 版本” | 新加载器专门检测旧入口，不能报“缺少 kite_plugin_abi_version” |
 
 ---
 
@@ -608,7 +608,7 @@ main.rs
 
 - 无 GPUI；Win32：`Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM}`（9）；`System::LibraryLoader::GetModuleHandleW`（10）；`UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW}`（11-13）；`UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW}`（14-21）。
 - 另用 `crate::hitkit::app_icon()`（137）；`TrayCommand` 走 `async_channel`（`try_send`，174）。
-- 迁移：保留实现/对齐 Lumen `sys.rs::spawn_tray`；菜单三命令不变。
+- 迁移：保留实现/对齐 参考实现 `sys.rs::spawn_tray`；菜单三命令不变。
 
 **`settings.rs`（212 行）**
 
@@ -680,8 +680,8 @@ crates/kite-launcher/src/
   assets.rs           改造：内嵌位图/IconName 资源表（或并入 ui/icons.rs / icons.rs）；删除 GPUI AssetSource
   bin/kite-preview.rs 新增：离屏预览工具（Offscreen → BMP）
   # 删除：actions.rs、input_element.rs、detached.rs、hitkit.rs（并入 sys.rs 后删除）；assets/shaders、.cargo/config.toml、tools/compile_shaders.py
-scripts/isolated_run_test.py   新增：私有桌面冒烟脚本（照 Lumen 改写）
-crates/kite-sdk/src/lib.rs     重写为 Lumen 风格 ABI v1；crates/kite-sdk/gpui 删除
+scripts/isolated_run_test.py   新增：私有桌面冒烟脚本（照 参考实现 改写）
+crates/kite-sdk/src/lib.rs     重写为 参考实现 风格 ABI v1；crates/kite-sdk/gpui 删除
 ```
 
 ### 6.2 旧文件 → 新职责（逐文件）
@@ -693,17 +693,17 @@ crates/kite-sdk/src/lib.rs     重写为 Lumen 风格 ABI v1；crates/kite-sdk/g
 | `actions.rs`（26） | 17 个 GPUI action | **删除**；键处理进 `ui/*` 的 `take_key`/输入框 `Response` | 不保留 action 体系；键位表见 §4.3；Tab 是净新增（D2） |
 | `assets.rs`（101） | 70 个嵌入 SVG 的 `AssetSource` | 改为内嵌位图/`IconName` 资源表（可留在 `assets.rs` 或并进 `icons.rs`/`ui/mod.rs`） | 删除 `AssetSource`、`svg().path()` 渲染；逐图标盘点（`assets/icons/*.svg` 70 个）→ 预栅格化 RGBA/PNG 内嵌或 CPUI `IconName`（D7）；`kite.svg` 用于关于页，`archive/search/close/star/folder/shield/...` 用于各控件 |
 | `input_element.rs`（747） | 自绘搜索输入、扩展输入/鼠标转发、设置搜索框 | **删除**；能力落在 `ui/search.rs` + CPUI `TextInput` | IME 组合（下划线）、选区、光标、鼠标选字、UTF-16 偏移、Ctrl+A/V/C/X/Home/End/Shift+方向键、设置搜索框 60 字限制与末尾光标；`INPUT_*` 标签随旧 ABI 废弃；扩展键鼠由新 ABI 的 `ui` 统一处理（D4） |
-| `plugins.rs`（409） | 旧扩展加载/发现/生命周期/可选导出 | `plugins.rs` 重写为 `PluginHost`（ABI v1） | 保留发现顺序与语义（`KITE_EXTENSIONS_DIR` 独占；`%APPDATA%\Kite\extensions`；`<exe>/extensions`；`<exe>/kite_ext_*.dll`；按 id 去重、排序）；保留 `disabled`、`user_installed`、`retired_extensions`（DLL 进程内不卸载）、`pending_delete`/`pending_replace`、`process_pending_ops`；新增 ABI 校验（`lumen_plugin_abi_version`/`cpui_version` 精确匹配）、旧协议专用错误、`PluginHost::{load, load_one, errors, search_entries, activate, deactivate, render, Drop}`、`HostBridge` 队列（D8） |
+| `plugins.rs`（409） | 旧扩展加载/发现/生命周期/可选导出 | `plugins.rs` 重写为 `PluginHost`（ABI v1） | 保留发现顺序与语义（`KITE_EXTENSIONS_DIR` 独占；`%APPDATA%\Kite\extensions`；`<exe>/extensions`；`<exe>/kite_ext_*.dll`；按 id 去重、排序）；保留 `disabled`、`user_installed`、`retired_extensions`（DLL 进程内不卸载）、`pending_delete`/`pending_replace`、`process_pending_ops`；新增 ABI 校验（`kite_plugin_abi_version`/`cpui_version` 精确匹配）、旧协议专用错误、`PluginHost::{load, load_one, errors, search_entries, activate, deactivate, render, Drop}`、`HostBridge` 队列（D8） |
 | `detached.rs`（305） | `Ctrl+D` 分离窗口实体 | `ui/ext_page.rs` +（按 D1）`window` 模块或 `sys.rs` | 不再用 GPUI `Entity<HostView>`/`open_window`；保留顶栏（图标/名称/keyword/已顶置/pin/min/close）、拖动、最小/关闭、置顶、`Esc` 关闭、关闭扩展回调的语义；CPUI 多窗口不足时退路 A 页面模式 / 退路 B 独立 Win32 窗口（prompt Phase 2） |
 | `hitkit.rs`（530） | Win32 无边框/缩放/拖动/最小尺寸/置顶/居中/隐藏/HICON | `sys.rs`（保留最小子类钩子）；`app_icon` 可归 `icons.rs` | 保留：`WM_NCHITTEST` 边缘缩放、`WM_NCCALCSIZE` 零边距、`WM_GETMINMAXINFO` 480×360、顶部 caption strip（12/8px）、双击标题栏不最大化、`set_standalone_window`、`set_topmost`、`center_on_cursor_monitor`、`hide/show_window`、`prepare_window` 的 detached 样式；去掉 `raw-window-handle`；CPUI 能原生提供的（拖动/置顶等）优先用 CPUI（D1/D6） |
 | `hotkey.rs`（509） | 热键解析/录制/VK/注册线程 | `hotkey.rs`（纯逻辑 + 注册线程）；与 CPUI 的桥接放 `sys.rs` | `Hotkey::parse/to_config/display_parts/display/normalize_key/vk_for_key` 与 5 个单测原样保留；`from_keystroke` 改收 CPUI 键码（Shift 符号映射表 33-55 保留）；`register` 的 `RegisterHotKey + 专用线程 + GetMessageW + PostThreadMessageW(WM_QUIT)` 保留；事件广播改回 `App` 可消费的通道/`waker`；`KITE_TEST_HOTKEY` 语义保留；忽略的 real-RegisterHotKey 测试保留 ignored |
-| `tray.rs`（256） | Win32 托盘线程/菜单 | `tray.rs` 或并入 `sys.rs` | 保留 `Shell_NotifyIconW` + 独立消息线程 + 左键显示/右键菜单（“显示 Kite”/“设置”/“退出 Kite”）/tip `Kite — Alt + Space 呼出`/UID 1/WM_APP+1；失败错误回传 `tray_error`；可与 Lumen `sys.rs::spawn_tray` 对齐；`TrayCommand` 接 CPUI `waker` |
+| `tray.rs`（256） | Win32 托盘线程/菜单 | `tray.rs` 或并入 `sys.rs` | 保留 `Shell_NotifyIconW` + 独立消息线程 + 左键显示/右键菜单（“显示 Kite”/“设置”/“退出 Kite”）/tip `Kite — Alt + Space 呼出`/UID 1/WM_APP+1；失败错误回传 `tray_error`；可与 参考实现 `sys.rs::spawn_tray` 对齐；`TrayCommand` 接 CPUI `waker` |
 | `settings.rs`（212） | AppSettings + JSON + 注册表自启 | `settings.rs`（基本保留） | 文件格式 `%APPDATA%\Kite\settings.json` 与字段向后兼容；`load` 用注册表覆盖 autostart、非法 hotkey 回退默认；`save` pretty JSON；`set_autostart` 写 `HKCU\...\Run` 的 `Kite` = `"exe" --hidden`；`KITE_DATA_DIR`（新）需要影响 settings/usage/extensions 路径（D10） |
 | `icons.rs`（538） | 真实应用图标 HICON→PNG→GPUI Image | `icons.rs`（改输出 CPUI Bitmap/RGBA） | 保留 `.lnk` 解析（IShellLinkW/IPersistFile）、SHGetFileInfoW/SHGetImageList/ExtractIconExW/PrivateExtractIconsW、64px、按 key 缓存、失败回退 icon_tile；输出改 `Bitmap`（BGRA→RGBA）并缓存；评估 `image` 依赖去留（D7） |
-| `theme.rs`（95） | 旧深色 tokens/渐变/阴影 | `theme.rs`（CPUI Theme light/dark + 语义色） | 旧色值见 A.11 作为深色对照；新增浅色（参考 Lumen 暖纸/深锌）；`card_shadows` 若 CPUI 无阴影则用边框/层叠模拟；渐变用 `Painter::fill_gradient`/`GradientShape`；圆角/字号可用 `Theme::with_radius/with_font_size`（D3） |
+| `theme.rs`（95） | 旧深色 tokens/渐变/阴影 | `theme.rs`（CPUI Theme light/dark + 语义色） | 旧色值见 A.11 作为深色对照；新增浅色（参考 参考实现 暖纸/深锌）；`card_shadows` 若 CPUI 无阴影则用边框/层叠模拟；渐变用 `Painter::fill_gradient`/`GradientShape`；圆角/字号可用 `Theme::with_radius/with_font_size`（D3） |
 | `market.rs`（690） | GitHub 商店/安装/WinHTTP/延迟替换 | `market.rs`（保留）+ `ui/market.rs` | 保留 API/查询/排序/分页/下载/`tar.exe` 解压/`InstallOutcome`/`pending_replace`/`.new`/`MAX_INSTALL_BYTES=128MB`、错误文案与 7 个单测；`validate_extension_dll` 改走新 ABI 校验；旧扩展包安装时明确提示“需升级到 CPUI 版本”；安装目录不变 |
 | `update.rs`（182） | 更新检查/下载/运行安装器 | `update.rs`（保留） | 保留 REPO、`is_newer`/`normalize_version`/`pick_setup_asset`、`KiteSetup-*.exe` 下载到 `%TEMP%`、静默参数、256MB 上限与 3 个单测；UI 在 `ui/settings.rs` 关于行 |
-| `crates/kite-sdk/src/lib.rs`（818） | 旧扩展 SDK（ABI 1.2） | `crates/kite-sdk` 重写为 Lumen ABI v1 | 删除 `gpui` 依赖/HostView/`AnyElement`/`App`/`Window`/`Context`/mouse payload；提供 `Plugin` trait、`export_plugin!`、`HostApi`/`PluginCtx`、`ABI_VERSION=1`、`CPUI_VERSION="0.4.2"`、`FfiStr`、`PluginManifest`、`lumen_plugin_*` 导出；保留 crate 名 `kite-sdk`；`crates/kite-sdk/gpui/` 删除；README/模板示例更新 |
+| `crates/kite-sdk/src/lib.rs`（818） | 旧扩展 SDK（ABI 1.2） | `crates/kite-sdk` 重写为 Kite 插件 ABI v1 | 删除 `gpui` 依赖/HostView/`AnyElement`/`App`/`Window`/`Context`/mouse payload；提供 `Plugin` trait、`export_plugin!`、`HostApi`/`PluginCtx`、`ABI_VERSION=1`、`CPUI_VERSION="0.4.2"`、`FfiStr`、`PluginManifest`、`kite_plugin_*` 导出；保留 crate 名 `kite-sdk`；`crates/kite-sdk/gpui/` 删除；README/模板示例更新 |
 | `assets/shaders/`、`.cargo/config.toml`、`tools/compile_shaders.py` | D3D11 着色器 + GPUI_SHADERS_DIR | **删除** | 同时清理 `.github/workflows/build.yml`、`tools/package.py`、`installer/kite.iss` 中的着色器步骤/引用；`image`/`raw-window-handle`/`async-channel` 的去留按实际依赖决定 |
 | `README.md`、`docs/` | 文档（旧 README 含 Tab 等失真描述） | 更新 README + `docs/migration-map.md` + `docs/migration-decisions.md` + `docs/screenshots/` | README 技术栈改 CPUI；扩展开发改 ABI v1；明确旧扩展不兼容、拖拽/多窗口限制；修正/实现“分类筛选”声明 |
 
@@ -722,14 +722,14 @@ crates/kite-sdk/src/lib.rs     重写为 Lumen 风格 ABI v1；crates/kite-sdk/g
 | `ui/overlays.rs` | 右键菜单（188 宽；收藏/取消收藏、打开文件位置、以管理员身份启动；条件/顺序/夹取/关闭规则）；启动中脉动 toast（900ms/3 点/文案）；notice toast（优先级/错误判定）；拖入安装遮罩（“松开以安装扩展”）；收藏拖拽预览可放 `ui/grid.rs` | `render_context_menu` 5229-5364；`run_context_action` 5150-5184；`render_launching_toast` 5369-5412；`render_toast` 5414-5455；`render` 5883-5984 |
 | `plugins.rs` | `PluginHost`：发现/加载/ABI 校验/旧协议识别/错误收集/搜索条目/激活/反激活/render/panic 隔离/`HostBridge` drain；`disabled`/`retired`/`pending_*`；`KITE_EXTENSIONS_DIR`/`KITE_PLUGIN_DIR` | `plugins.rs` 1-409；`launcher.rs` 329-347、868-966、1591-1744 |
 | `sys.rs` | 单实例互斥 + 命名事件（`CreateEventW`/`OpenEventW`/`SetEvent`）+ `--wait-pid` 等待；热键线程→事件/通道；托盘线程；窗口子类（缩放/标题栏/最小尺寸/置顶/独立窗口样式）；`DragAcceptFiles`+`WM_DROPFILES`（或设置页文件选择退路）；HWND 获取；`app_icon`/HICON；`ShellExecuteW`（若 `kite-core` 的 PowerShell 启动保留则不需要）；剪贴板 fallback | `main.rs` 42-83；`hitkit.rs`；`tray.rs`；`hotkey.rs` 的 Win32 部分；`launcher.rs` 590-678、5915-5984 |
-| `bin/kite-preview.rs` | 离屏预览：`Offscreen::new(w,h,scale)` + `Context::new(theme)` + `ctx.frame(&mut target, &mut app)` × N → 24 位 BMP；CLI：`<out.bmp> [--query <text>] [--settings] [--tab apps/tools/settings/ext] [--light] [--selected N] [--scale F] [--frames N] [--ext-keyword <kw>]`；`LauncherApp` 需有不触发窗口/热键/托盘的构造入口（preview/test 模式） | 新建；参考 Lumen `lumen-preview.rs`；旧状态由 `launcher.rs` 构造 389-680 拆出 |
-| `scripts/isolated_run_test.py` | 私有桌面 `CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(lpDesktop, SW_HIDE, --no-hotkey)` + `KITE_DATA_DIR`/`KITE_EXTENSIONS_DIR`；断言常驻、默认隐藏、`--version`、第二实例唤醒、无 `panic.log`、无残留进程 | 新建；照 Lumen 脚本改写，互斥/事件名、数据目录、`kite.exe` 适配 |
+| `bin/kite-preview.rs` | 离屏预览：`Offscreen::new(w,h,scale)` + `Context::new(theme)` + `ctx.frame(&mut target, &mut app)` × N → 24 位 BMP；CLI：`<out.bmp> [--query <text>] [--settings] [--tab apps/tools/settings/ext] [--light] [--selected N] [--scale F] [--frames N] [--ext-keyword <kw>]`；`LauncherApp` 需有不触发窗口/热键/托盘的构造入口（preview/test 模式） | 新建；参考 参考实现 `reference-preview.rs`；旧状态由 `launcher.rs` 构造 389-680 拆出 |
+| `scripts/isolated_run_test.py` | 私有桌面 `CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(lpDesktop, SW_HIDE, --no-hotkey)` + `KITE_DATA_DIR`/`KITE_EXTENSIONS_DIR`；断言常驻、默认隐藏、`--version`、第二实例唤醒、无 `panic.log`、无残留进程 | 新建；照 参考实现 脚本改写，互斥/事件名、数据目录、`kite.exe` 适配 |
 
 ### 6.4 需要写入 `docs/migration-decisions.md` 的取舍（Phase 0 已识别）
 
 - **D1 多窗口**：设置页（旧=同窗口切独立样式）与 `Ctrl+D` 分离窗口（旧=新 PopUp 窗口）在 CPUI 0.4.2 的 `AppControl` 下如何做；验证“同一 App 是否稳定多窗口”；不足则选页面模式或独立 Win32 窗口 + 独立渲染循环；记录对“失焦不隐藏/任务栏入口/置顶/最小化/关闭/可拖入”的影响。
 - **D2 分类筛选（净新增）**：Tab/Shift+Tab 的 5 个选项“全部/应用/工具/设置/扩展”；`Category::Command`（内置命令）与 `Category::Calculator` 永远归“全部”？“全部”是否包含扩展？筛选后首页网格是否也过滤？切换是否重置 cursor/滚动？在 `kite-preview --tab` 里用什么值（`all/apps/tools/settings/ext`）？需写清并配单测。
-- **D3 主题**：旧深色 tokens → CPUI `Theme` 深色；浅色方案（Lumen 暖纸/深锌或自定）；accent、圆角、字号、阴影如何映射；截图基线（深/浅）。
+- **D3 主题**：旧深色 tokens → CPUI `Theme` 深色；浅色方案（参考实现 暖纸/深锌或自定）；accent、圆角、字号、阴影如何映射；截图基线（深/浅）。
 - **D4 输入/IME**：CPUI `TextInput` 对中文 IME、选区、鼠标选字、Ctrl+A/V/C/X、Home/End、Shift+方向键、Delete/Backspace、`notify_text_input_changed` 等的覆盖；缺口如何用 `take_key`/最小自绘 caret 补齐；两个设置搜索框（现在只支持末尾编辑、60 字上限）是否统一成 `TextInput`。
 - **D5 收藏拖拽**：CPUI 指针事件能否做拖拽+落点指示；不足时按 prompt 降级为“上移/下移”入口并在 README 标注；`favorites` 数组格式/顺序语义不变。
 - **D6 拖入安装/窗口外观**：`DragAcceptFiles`+`WM_DROPFILES`（需要 HWND）vs 设置页“安装本地扩展”文件选择退路；边缘缩放/最小 480×360/顶部拖动条/置顶/无边框圆角分别用 CPUI 原生还是 Win32 子类；记录测试 hook（旧 `KITE_TEST_DROP` 的等价替代）。
@@ -886,7 +886,7 @@ crates/kite-sdk/src/lib.rs     重写为 Lumen 风格 ABI v1；crates/kite-sdk/g
   - 必需：`kite_extension_entry_v1() -> *const ExtensionDescriptor`；缺 → **`{path} 不是有效的 Kite 扩展（缺少入口符号）: {err}`**；描述符空 → **`{path} 的扩展描述符为空`**；ABI 不兼容 → **`{path} 使用不兼容的扩展 ABI（扩展 {major}.{minor}，启动器 {major}.{minor}），请重新编译扩展`**；无 id → **`{path} 未声明扩展 id`**；无有效命令 → **`{path} 没有声明任何命令关键字`**；`Library::new` 失败 → **`无法加载 {path}: {err}`**。
   - 可选：`kite_extension_input_v1`、`kite_extension_caret_v1`、`kite_extension_mouse_v1`；缺省则扩展收不到对应事件（不报错）。
   - `HostView::open` 初始化错误文案（SDK）：`命令索引 {n} 超出范围（desc: {id}）`、`扩展初始化返回了空指针`、`扩展初始化失败：{panic}`；渲染 panic：`扩展渲染时发生错误` + panic 信息。SDK 用 `catch_unwind` 包住 create/render/destroy；`Drop` 调 destroy（也 catch）。
-  - 旧 SDK 版本：`SDK_VERSION=0.1.0`；ABI 1.2。**迁移后**：ABI v1（`lumen_plugin_*`，`ABI_VERSION=1`，`CPUI_VERSION="0.4.2"`）；加载器发现只有 `kite_extension_entry_v1` 而没有 `lumen_plugin_abi_version` 时必须专门报 **“此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本”**（prompt §2 明确结论），不要报“缺少 lumen_plugin_abi_version”。
+  - 旧 SDK 版本：`SDK_VERSION=0.1.0`；ABI 1.2。**迁移后**：ABI v1（`kite_plugin_*`，`ABI_VERSION=1`，`CPUI_VERSION="0.4.2"`）；加载器发现只有 `kite_extension_entry_v1` 而没有 `kite_plugin_abi_version` 时必须专门报 **“此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本”**（prompt §2 明确结论），不要报“缺少 kite_plugin_abi_version”。
 - **发现顺序/去重**（`plugins.rs:206-275`）：若 `KITE_EXTENSIONS_DIR` 有值 → 只扫该目录；否则 `%APPDATA%\Kite\extensions` → `<exe>/extensions` → `<exe>/kite_ext_*.dll`；每组内按文件名排序、canonicalize 去重；`load_extensions` 再按扩展 `id` 去重（先到先得）；`enabled = !disabled.contains(id)`；`user_installed = path.starts_with(user_dir)`；`skip_paths` 跳过待删文件；加载失败进 `errors`（UI 红条与 toast 兜底）。
 - **启用/禁用**（`toggle_extension` 888-913）：切 `extension.enabled`；更新 `settings.disabled_extensions`（启用移除、禁用 push 去重）；save；`rebuild_index`（立即从搜索索引增删）；`restart_hint=true`；notice 见 A.5。
 - **卸载**（`uninstall_extension` 915-966）：从 `extensions` 移除并 push 到 `retired_extensions`（保持 DLL 映射）；从 `disabled_extensions` 移除 id；从 `extension_sources` 移除对应文件（忽略大小写）；尝试 `fs::remove_file`：成功或 NotFound → 立即成功；失败 → 把路径加 `pending_delete`；清理指向该路径的 `pending_replace`（并删掉 `.new` 暂存）；save；`reload_extensions`（会关闭当前扩展、把旧列表全部移入 retired、按 skip=settings.pending_delete 重新加载、重扫错误、rebuild）；notice/restart 见 A.5。**注意**：卸载会 `reload_extensions`，其内部 `retired_extensions.extend(old)` 会把剩余扩展也“退休”并重新 `Library::new` 加载一份新副本；旧列表的 DLL 保持映射。
@@ -1002,7 +1002,7 @@ crates/kite-sdk/src/lib.rs     重写为 Lumen 风格 ABI v1；crates/kite-sdk/g
 | `card_shadows()` | `BoxShadow(0,16) blur 38 alpha .55`；`BoxShadow(0,3) blur 10 alpha .38`（85-91） |
 | `transparent_border()` | `hsla(0,0,0,0)`（93-95） |
 
-- 旧版是**唯一深色主题**，`Theme` 由这些硬编码函数提供；CPUI 目标为 `Theme` 双主题（prompt §4 Phase 3：参考 Lumen 的暖纸浅色/深锌深色），上述值可作为深色主题的起点或对照（D3）。
+- 旧版是**唯一深色主题**，`Theme` 由这些硬编码函数提供；CPUI 目标为 `Theme` 双主题（prompt §4 Phase 3：参考 参考实现的暖纸浅色/深锌深色），上述值可作为深色主题的起点或对照（D3）。
 - 设计尺寸：根字号 14；搜索文本 19/28 行高；结果标题 14.5、副标题 11.5、分类 chip 10.5；首页名称 12；设置标题 16、标签 12.5、行标题 13.5、副标题 11.5、meta 10.5；toast 11.5；kbd 10；card 圆角 12、面板/行 8、cell 10、chip 4-6。详见 §4。
 
 ### A.12 重写时的“易丢清单”（建议逐项打勾）

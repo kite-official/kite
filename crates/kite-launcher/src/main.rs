@@ -4,7 +4,7 @@
 //!
 //! Press Alt + Space (configurable) to summon the panel; type to search installed
 //! applications, system settings and bundled commands; type an extension keyword
-//! followed by a space to open a Lumen-ABI v1 plugin drawn on the CPU with CPUI.
+//! followed by a space to open a Kite 插件 ABI v1 plugin drawn on the CPU with CPUI.
 //! Ctrl + D detaches the active extension into its own always-on-top-capable window.
 
 use std::sync::mpsc::channel;

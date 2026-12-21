@@ -441,7 +441,7 @@ impl LauncherApp {
         tray_error: Option<String>,
         hotkey_error: Option<String>,
     ) -> Self {
-        // 1. Settings + extensions (Lumen ABI v1 DLLs). Pending file operations
+        // 1. Settings + extensions (Kite 插件 ABI v1 DLLs). Pending file operations
         // from the previous session run before any extension is mapped.
         let mut settings = AppSettings::load();
         plugins::process_pending_ops(&mut settings);
@@ -1412,7 +1412,7 @@ impl LauncherApp {
     }
 
     // -----------------------------------------------------------------------
-    // Extension lifecycle (Lumen ABI v1)
+    // Extension lifecycle (Kite 插件 ABI v1)
     // -----------------------------------------------------------------------
 
     /// Leave the active plugin: destroy the instance and clear error state.

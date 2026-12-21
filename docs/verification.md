@@ -110,7 +110,7 @@ PASSED
 
 ### 2.5 示例扩展（`examples/`，独立构建，不占工作区成员）
 
-- `examples/hello-plugin`（`kite-ext-hello` → `kite_ext_hello.dll`）：导出恰好 6 个符号 `lumen_plugin_abi_version / cpui_version / manifest / create / render / destroy`；SDK 探针验证 `abi_version()==1`、`cpui_version()=="0.4.2"`、manifest 字段、`render(null ui)→2`、非法 UTF-8→2、`"world"→0`、`"hello panic"→1`（宿主仍存活）、`PluginCtx` 六个回调（copy_text / open_url / notify / set_query / close / hide）按序到达队列、所有回调为 None 时仍正常返回 0。
+- `examples/hello-plugin`（`kite-ext-hello` → `kite_ext_hello.dll`）：导出恰好 6 个符号 `kite_plugin_abi_version / cpui_version / manifest / create / render / destroy`；SDK 探针验证 `abi_version()==1`、`cpui_version()=="0.4.2"`、manifest 字段、`render(null ui)→2`、非法 UTF-8→2、`"world"→0`、`"hello panic"→1`（宿主仍存活）、`PluginCtx` 六个回调（copy_text / open_url / notify / set_query / close / hide）按序到达队列、所有回调为 None 时仍正常返回 0。
 - `examples/legacy-extension`（→ `kite_ext_legacy_extension.dll`）：只导出 `kite_extension_entry_v1`；宿主按旧协议给出明确不兼容错误（见 2.3 / 2.4 截图）。
 - 由 `KITE_PLUGIN_DIR` 指向构建产物后，`kite-preview --ext-keyword hello` 正常加载并渲染出文字与按钮（见 `plugin-hello.png`）。
 

@@ -3,7 +3,7 @@ name = "kite-ext-hello"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Kite CPUI example extension (Lumen plugin ABI v1)"
+description = "Kite CPUI example extension (Kite plugin ABI v1)"
 publish = false
 
 [lib]

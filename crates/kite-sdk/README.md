@@ -1,10 +1,10 @@
-# Kite 插件 SDK（Lumen 插件 ABI v1）
+# Kite 插件 SDK（Kite 插件 ABI v1）
 
 `kite-sdk` 是 [Kite](https://kite-official.github.io/) 启动器的 Rust 扩展开发包：用 Rust + [CPUI](https://crates.io/crates/cpui) 0.4.2 编写原生插件，编译为 `cdylib` DLL，由 Kite 在运行时加载。
 
 - crate 名称：`kite-sdk`，Rust 路径：`kite_sdk`
 - crate 版本：`0.2.0`（独立发版，不跟随启动器版本；`publish = false`）
-- ABI 版本：`ABI_VERSION = 1`（符号名沿用 Lumen 插件的 `lumen_plugin_*`）
+- ABI 版本：`ABI_VERSION = 1`（符号名沿用 参考实现 插件的 `kite_plugin_*`）
 - CPUI 版本：`CPUI_VERSION = "0.4.2"`（必须与宿主完全一致）
 
 > **重要：旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行，必须重写并重新编译。**
@@ -109,7 +109,7 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 
 边界是**纯 C ABI**：`extern "C"` 函数 + `#[repr(C)]` 结构体。
 
-- 唯一跨边界的 Rust 类型是 `cpui::Ui`：它以不透明裸指针传入 `lumen_plugin_render`，**仅在本次 `render` 调用期间有效**；SDK 在插件侧把它还原为 `&mut Ui<'_>`。
+- 唯一跨边界的 Rust 类型是 `cpui::Ui`：它以不透明裸指针传入 `kite_plugin_render`，**仅在本次 `render` 调用期间有效**；SDK 在插件侧把它还原为 `&mut Ui<'_>`。
 - 字符串用 `FfiStr { ptr: *const u8, len: usize }` 借用 UTF-8 字节；宿主只在调用期间借用，不发生所有权转移。
 - `HostApi` 是一张 `#[repr(C)]` 的回调函数表，其中 `host` 是宿主传回的不透明指针；插件必须原样传回，不要解引用。
 - 因为 `Ui` 是跨 DLL 传递的 Rust 类型，**插件必须使用与宿主完全相同版本的 `cpui`（`=0.4.2`）以及兼容的 Rust 编译器**编译。
@@ -120,9 +120,9 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 
 | 符号 | 要求 |
 | --- | --- |
-| `lumen_plugin_abi_version()` | 返回值必须等于 `ABI_VERSION`，即 **`1`** |
-| `lumen_plugin_cpui_version()` | 返回值必须等于 `CPUI_VERSION`，即 **`"0.4.2"`**（与宿主编译所用 CPUI 完全一致） |
-| `lumen_plugin_manifest()` | 必须可解析且非空：`id` / `name` / `keyword` 非空，`keyword` 为无空格的 ASCII 文本且不与其他已加载插件重复；`manifest.abi_version` 由 SDK 填入 `ABI_VERSION`（`1`） |
+| `kite_plugin_abi_version()` | 返回值必须等于 `ABI_VERSION`，即 **`1`** |
+| `kite_plugin_cpui_version()` | 返回值必须等于 `CPUI_VERSION`，即 **`"0.4.2"`**（与宿主编译所用 CPUI 完全一致） |
+| `kite_plugin_manifest()` | 必须可解析且非空：`id` / `name` / `keyword` 非空，`keyword` 为无空格的 ASCII 文本且不与其他已加载插件重复；`manifest.abi_version` 由 SDK 填入 `ABI_VERSION`（`1`） |
 
 任何一项不匹配或缺少必需符号，DLL 都不会被加载，宿主会在设置页的「扩展」卡片中给出错误原因。因此：
 
@@ -132,22 +132,22 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 
 ### 3.2 导出符号表
 
-`export_plugin!(MyPlugin);` 会生成下列 **6 个** C 符号（名字保持 `lumen_plugin_*`，与 Lumen 插件 ABI v1 一致）：
+`export_plugin!(MyPlugin);` 会生成下列 **6 个** C 符号（名字保持 `kite_plugin_*`，与 Kite 插件 ABI v1 一致）：
 
 | 符号 | 签名 | 作用 |
 | --- | --- | --- |
-| `lumen_plugin_abi_version` | `extern "C" fn() -> u32` | 返回 `ABI_VERSION`（`1`） |
-| `lumen_plugin_cpui_version` | `extern "C" fn() -> FfiStr` | 返回 `CPUI_VERSION`（`"0.4.2"`） |
-| `lumen_plugin_manifest` | `extern "C" fn() -> *const PluginManifest` | 返回静态 `PluginManifest`：`abi_version` / `id` / `name` / `keyword` / `description` / `version` |
-| `lumen_plugin_create` | `extern "C" fn(host: *const HostApi) -> *mut c_void` | 进入插件时创建实例并调用 `Plugin::new`；`host` 为空或 `new` panic 时返回空指针 |
-| `lumen_plugin_render` | `extern "C" fn(instance: *mut c_void, ui: *mut c_void, query_ptr: *const u8, query_len: usize) -> u32` | 每帧绘制，调用 `Plugin::ui`；返回 `0` 成功 / `1` 插件 panic / `2` 参数错误 |
-| `lumen_plugin_destroy` | `extern "C" fn(instance: *mut c_void)` | 销毁插件实例（空指针安全）；离开插件或隐藏启动器时调用 |
+| `kite_plugin_abi_version` | `extern "C" fn() -> u32` | 返回 `ABI_VERSION`（`1`） |
+| `kite_plugin_cpui_version` | `extern "C" fn() -> FfiStr` | 返回 `CPUI_VERSION`（`"0.4.2"`） |
+| `kite_plugin_manifest` | `extern "C" fn() -> *const PluginManifest` | 返回静态 `PluginManifest`：`abi_version` / `id` / `name` / `keyword` / `description` / `version` |
+| `kite_plugin_create` | `extern "C" fn(host: *const HostApi) -> *mut c_void` | 进入插件时创建实例并调用 `Plugin::new`；`host` 为空或 `new` panic 时返回空指针 |
+| `kite_plugin_render` | `extern "C" fn(instance: *mut c_void, ui: *mut c_void, query_ptr: *const u8, query_len: usize) -> u32` | 每帧绘制，调用 `Plugin::ui`；返回 `0` 成功 / `1` 插件 panic / `2` 参数错误 |
+| `kite_plugin_destroy` | `extern "C" fn(instance: *mut c_void)` | 销毁插件实例（空指针安全）；离开插件或隐藏启动器时调用 |
 
 说明：
 
 - 一个 DLL 只应调用一次 `export_plugin!`；重复导出同名 `no_mangle` 符号会导致编译/链接失败。
 - 不要手写这些 `#[unsafe(no_mangle)]` 函数，交给宏生成即可。
-- 新宿主**只识别 `lumen_plugin_*` 符号**；旧版的 `kite_extension_entry_v1` / `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1` 不再被调用。
+- 新宿主**只识别 `kite_plugin_*` 符号**；旧版的 `kite_extension_entry_v1` / `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1` 不再被调用。
 
 ### 3.3 `PluginManifest` 字段
 
@@ -226,21 +226,21 @@ pub struct HostApi {
 ## 6. 生命周期
 
 ```
-输入 `keyword ` ──► lumen_plugin_create(&HostApi) ──► Plugin::new  (仅一次)
+输入 `keyword ` ──► kite_plugin_create(&HostApi) ──► Plugin::new  (仅一次)
                           │
                           ▼
-              每一帧重绘 ──► lumen_plugin_render(instance, ui, query_ptr, query_len)
+              每一帧重绘 ──► kite_plugin_render(instance, ui, query_ptr, query_len)
                           │      └─► Plugin::ui(&mut Ui, &mut PluginCtx)  (返回 0 / 1 / 2)
                           ▼
    ctx.close() / Esc / 清空查询 / 离开关键字模式 / 隐藏启动器
                           │
                           ▼
-               lumen_plugin_destroy(instance) ──► 释放插件实例（Drop）
+               kite_plugin_destroy(instance) ──► 释放插件实例（Drop）
 ```
 
-- **创建**：用户输入 `KEYWORD` + 空格进入插件时，宿主调用 `lumen_plugin_create`，SDK 调用一次 `Plugin::new(&HostApi)` 并把插件实例与 `HostApi` 一起装箱。`create` 失败（`host` 为空或 `new` panic）时返回空指针，宿主不会进入插件并给出错误提示。
-- **每帧**：进入后宿主在每次重绘时调用 `lumen_plugin_render`，把当前查询文本与内容区域 `Ui` 指针传进来；SDK 构造 `PluginCtx { query, api }` 后调用 `Plugin::ui`。
-- **销毁**：退出插件（`ctx.close()`、按 `Esc` 退出扩展/返回搜索、清空查询、离开关键字模式）或隐藏启动器（`ctx.hide()`、失焦、再次按热键等）时，宿主调用 `lumen_plugin_destroy`，SDK 释放实例并触发 `Drop`。
+- **创建**：用户输入 `KEYWORD` + 空格进入插件时，宿主调用 `kite_plugin_create`，SDK 调用一次 `Plugin::new(&HostApi)` 并把插件实例与 `HostApi` 一起装箱。`create` 失败（`host` 为空或 `new` panic）时返回空指针，宿主不会进入插件并给出错误提示。
+- **每帧**：进入后宿主在每次重绘时调用 `kite_plugin_render`，把当前查询文本与内容区域 `Ui` 指针传进来；SDK 构造 `PluginCtx { query, api }` 后调用 `Plugin::ui`。
+- **销毁**：退出插件（`ctx.close()`、按 `Esc` 退出扩展/返回搜索、清空查询、离开关键字模式）或隐藏启动器（`ctx.hide()`、失焦、再次按热键等）时，宿主调用 `kite_plugin_destroy`，SDK 释放实例并触发 `Drop`。
 - **再次进入**：重新 `create`，状态从头开始（`HelloPlugin` 的 `clicks` 归零）。
 - 插件空闲时不被创建，不持有资源；不要依赖后台线程在实例销毁后继续访问 `ui` 或 `ctx`。
 
@@ -250,7 +250,7 @@ pub struct HostApi {
 
 SDK 在 `create` 与 `render` 边界用 `std::panic::catch_unwind`（配合 `AssertUnwindSafe`）捕获插件代码的 panic，**绝不会让 Rust panic 跨过 `extern "C"` 边界**（跨 C ABI 展开是未定义行为）。
 
-`lumen_plugin_render` 的返回值：
+`kite_plugin_render` 的返回值：
 
 | 返回值 | 含义 | 触发条件 |
 | --- | --- | --- |
@@ -258,13 +258,13 @@ SDK 在 `create` 与 `render` 边界用 `std::panic::catch_unwind`（配合 `Ass
 | `1` | 插件 panic | `Plugin::ui` 中发生 panic，已被 SDK 拦截；宿主结束该插件实例并提示「扩展「名称」发生内部错误（已安全拦截）」，**宿主不会崩溃**；离开该关键字后回到普通搜索 |
 | `2` | 参数错误 | `instance` 或 `ui` 为空指针，或 `query_ptr/query_len` 不是合法 UTF-8 |
 
-`lumen_plugin_create`：`host` 为空指针，或 `Plugin::new` 中发生 panic 时返回空指针（宿主按创建失败处理）。
-`lumen_plugin_destroy`：空指针安全，只做正常的实例析构；**不要在 `Drop` 中 panic**（析构不在 `catch_unwind` 保护内）。
+`kite_plugin_create`：`host` 为空指针，或 `Plugin::new` 中发生 panic 时返回空指针（宿主按创建失败处理）。
+`kite_plugin_destroy`：空指针安全，只做正常的实例析构；**不要在 `Drop` 中 panic**（析构不在 `catch_unwind` 保护内）。
 
 > 构建插件时请保持默认的 `panic = "unwind"`，**不要在插件的 `[profile.release]` 里设置 `panic = "abort"`**，否则 `catch_unwind` 无法拦截 panic，返回码 `1` 的隔离保证会失效。
-> 另外，`cdylib` 会静态链接自己的 `std`，所以宿主通过 `std::panic::set_hook` 安装的钩子捕获不到插件内部的 panic（会走插件自己的默认钩子输出）；这是正常现象，宿主应以 `lumen_plugin_render` 的返回值（`1`）为准。
+> 另外，`cdylib` 会静态链接自己的 `std`，所以宿主通过 `std::panic::set_hook` 安装的钩子捕获不到插件内部的 panic（会走插件自己的默认钩子输出）；这是正常现象，宿主应以 `kite_plugin_render` 的返回值（`1`）为准。
 
-示例：`examples/hello-plugin` 在 `ctx.query()` 包含 `panic` 时故意 `panic!("hello plugin test panic")`。输入 `hello panic` 即可验证：`lumen_plugin_render` 返回 `1`，宿主安全拦截并提示，而不是崩溃。
+示例：`examples/hello-plugin` 在 `ctx.query()` 包含 `panic` 时故意 `panic!("hello plugin test panic")`。输入 `hello panic` 即可验证：`kite_plugin_render` 返回 `1`，宿主安全拦截并提示，而不是崩溃。
 
 ---
 
@@ -303,11 +303,11 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 ## 9. 新旧对照表
 
-旧版扩展基于 GPUI（`kite-sdk` 0.1，`Extension` trait）；新版基于 CPUI（`kite-sdk` 0.2，Lumen 插件 ABI v1，`Plugin` trait）。
+旧版扩展基于 GPUI（`kite-sdk` 0.1，`Extension` trait）；新版基于 CPUI（`kite-sdk` 0.2，Kite 插件 ABI v1，`Plugin` trait）。
 
 | 旧版（GPUI，`kite-sdk` 0.1） | 新版（CPUI，`kite-sdk` 0.2 / ABI v1） | 说明 |
 | --- | --- | --- |
-| `kite_extension_entry_v1`（以及可选的 `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1`） | `lumen_plugin_abi_version` / `lumen_plugin_cpui_version` / `lumen_plugin_manifest` / `lumen_plugin_create` / `lumen_plugin_render` / `lumen_plugin_destroy` | 旧版是单一入口返回 `ExtensionDescriptor`；新版是一组固定的 `lumen_plugin_*` C 符号，由 `export_plugin!` 自动生成。符号名沿用 Lumen 插件 ABI v1，**不叫** `kite_plugin_*`。 |
+| `kite_extension_entry_v1`（以及可选的 `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1`） | `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy` | 旧版是单一入口返回 `ExtensionDescriptor`；新版是一组固定的 `kite_plugin_*` C 符号，由 `export_plugin!` 自动生成。符号名沿用 Kite 插件 ABI v1，**不叫** `kite_plugin_*`。 |
 | `ExtensionDescriptor` | `PluginManifest` | 元数据：`id` / `name` / `keyword` / `description` / `version`；旧版的 `author`、`icon`、`accent`、`commands` 等字段取消。 |
 | `KiteStr` | `FfiStr` | 都是 `(ptr, len)` UTF-8 借用串；`from_static` 用法相同，读取改用 `unsafe { ffi_str.to_string() }`。 |
 | `HostHandle` / `HostCtx` | `HostApi` / `PluginCtx` | `HostApi` 是 `#[repr(C)]` 回调表（`Copy`）；`PluginCtx` 是每帧传给 `ui` 的安全封装（`query` / `copy_text` / `open_url` / `notify` / `set_query` / `close` / `hide` / `host`）。 |
@@ -323,7 +323,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 ### 结论
 
-> **旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行。** 新宿主只加载导出 `lumen_plugin_*` 的 ABI v1 DLL；只导出 `kite_extension_entry_v1` 的旧 DLL 会得到明确的「旧版 GPUI 协议不兼容」错误（见 [`examples/legacy-extension/`](../../examples/legacy-extension/) 测试替身）。即使忽略符号差异，旧扩展的 GPUI 视图代码也无法在新宿主的 CPUI 渲染管线中绘制。**所有旧扩展都必须基于 `kite-sdk` 0.2 重写为 `Plugin` 并重新编译。**
+> **旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行。** 新宿主只加载导出 `kite_plugin_*` 的 ABI v1 DLL；只导出 `kite_extension_entry_v1` 的旧 DLL 会得到明确的「旧版 GPUI 协议不兼容」错误（见 [`examples/legacy-extension/`](../../examples/legacy-extension/) 测试替身）。即使忽略符号差异，旧扩展的 GPUI 视图代码也无法在新宿主的 CPUI 渲染管线中绘制。**所有旧扩展都必须基于 `kite-sdk` 0.2 重写为 `Plugin` 并重新编译。**
 
 ### 迁移步骤
 

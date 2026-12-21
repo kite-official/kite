@@ -3,7 +3,7 @@
 Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字 + 空格` 进入扩展提供的自定义界面。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
 
 > **v0.4.0 扩展协议 v1（CPUI 0.4.2）——不兼容旧 GPUI 扩展！**
-> 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Lumen 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`lumen_plugin_*` 导出符号）。
+> 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Kite 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`kite_plugin_*` 导出符号）。
 
 官网：<https://kite-official.github.io/> · 扩展开发指南（新版 ABI 文档更新中）：<https://kite-official.github.io/GUIDE.md>
 
@@ -25,9 +25,9 @@ Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写�
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换（也可点击搜索框下方的分类标签）；空查询网格同样按分类过滤。
-- **原生扩展系统（Lumen ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。键入 `关键字 + 空格` 时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 删掉关键字 / 隐藏面板时调用 `destroy`；插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
+- **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。键入 `关键字 + 空格` 时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 删掉关键字 / 隐藏面板时调用 `destroy`；插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
 - **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；分离窗口可继续输入扩展查询参数。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`lumen_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
 - **官方扩展**（独立仓库，**需迁移到 ABI v1 后重新发布**；当前商店中的旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — `timer` 番茄钟；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — `mon` 系统监控；
@@ -119,7 +119,7 @@ crates/
     src/ui.rs          主面板立即模式 UI（搜索框、分类 Tab、首页网格、结果列表、
                        计算器、插件区域、右键菜单、拖放覆盖层、启动/通知状态条）
     src/ui_settings.rs 设置窗口（常规 / 扩展管理 / 扩展商店）+ 分离扩展窗口 UI
-    src/plugins.rs     Lumen ABI v1 PluginHost（libloading、HostBridge、旧协议识别）
+    src/plugins.rs     Kite 插件 ABI v1 PluginHost（libloading、HostBridge、旧协议识别）
     src/icons.rs       Shell 图标提取 → cpui::Bitmap；assets/kite.ico 托盘图标
     src/assets.rs      旧 SVG 名称 → cpui::IconName 映射
     src/theme.rs       CPUI 深浅双主题 + 语义色 + 品牌标识自绘
@@ -132,7 +132,7 @@ crates/
     src/market.rs      GitHub topic:kite-ext 商店客户端 & 安装器（WinHTTP）
     src/update.rs      自更新检查 / 下载 / 运行安装程序
     src/bin/kite-preview.rs  离屏预览工具（CPUI Offscreen → BMP）
-  kite-sdk/         扩展 SDK 0.2.0（Lumen 插件 ABI v1）：Plugin trait / export_plugin! /
+  kite-sdk/         扩展 SDK 0.2.0（Kite 插件 ABI v1）：Plugin trait / export_plugin! /
                     HostApi / PluginCtx / FfiStr / PluginManifest / catch_unwind
 examples/
   hello-plugin/     新 ABI 最小示例（hello 关键字，按钮/复制/打开链接/关闭/panic 演示）
@@ -145,9 +145,9 @@ scripts/isolated_run_test.py 私有桌面冒烟测试（CreateDesktopW + SW_HIDE
 
 **渲染**：`cpui::run_in_background(Options::new("Kite").themes(light, dark).appearance(..).locale(Locale::zh_cn()), app)`；App 只有一个 `LauncherApp`，`update()` 处理消息并操作 `AppControl`，`ui()` 按 `ui.window()` 分别绘制主面板 / 设置 / 分离扩展窗口。无 GPUI、无 D3D11、无着色器、无 WebView。
 
-**扩展 ABI v1 速览**（与 Lumen 一致，沿用 `lumen_plugin_*` 符号）：
+**扩展 ABI v1 速览**（与 参考实现 一致，沿用 `kite_plugin_*` 符号）：
 
-- 导出：`lumen_plugin_abi_version() -> u32`、`lumen_plugin_cpui_version() -> FfiStr`、`lumen_plugin_manifest() -> *const PluginManifest`、`lumen_plugin_create(host) -> *mut c_void`、`lumen_plugin_render(inst, ui, query_ptr, query_len) -> u32`（0 ok / 1 panic / 2 invalid）、`lumen_plugin_destroy(inst)`。
+- 导出：`kite_plugin_abi_version() -> u32`、`kite_plugin_cpui_version() -> FfiStr`、`kite_plugin_manifest() -> *const PluginManifest`、`kite_plugin_create(host) -> *mut c_void`、`kite_plugin_render(inst, ui, query_ptr, query_len) -> u32`（0 ok / 1 panic / 2 invalid）、`kite_plugin_destroy(inst)`。
 - `ABI_VERSION = 1`，`CPUI_VERSION = "0.4.2"`：加载时精确校验 ABI 与 CPUI 版本，不匹配拒绝加载并给出明确错误。
 - 跨边界只有 `#[repr(C)]` 数据（`FfiStr { ptr, len }`、`u32`、函数指针）；唯一的 Rust 类型是仅在该次 `render` 期间有效的 `&mut cpui::Ui` 不透明指针。
 - 宿主回调只入队（`HostBridge`）：`CopyText / OpenUrl / Notify / SetQuery / ClosePlugin / Hide`，`render` 返回后由宿主 drain 执行；`OpenUrl` 仅放行 `http://` / `https://` / `mailto:`。
@@ -155,9 +155,9 @@ scripts/isolated_run_test.py 私有桌面冒烟测试（CreateDesktopW + SW_HIDE
 
 **新旧对照**（详见 `crates/kite-sdk/README.md`）：
 
-| 旧 GPUI SDK | 新 Lumen ABI v1 |
+| 旧 GPUI SDK | 新 Kite 插件 ABI v1 |
 | --- | --- |
-| `kite_extension_entry_v1` + `_input/_caret/_mouse_v1` | `lumen_plugin_abi_version/cpui_version/manifest/create/render/destroy` |
+| `kite_extension_entry_v1` + `_input/_caret/_mouse_v1` | `kite_plugin_abi_version/cpui_version/manifest/create/render/destroy` |
 | `ExtensionDescriptor` / 多 `commands(keyword,keywords)` | `PluginManifest` / `Plugin` 常量 `ID NAME KEYWORD DESCRIPTION VERSION` |
 | `KiteStr` | `FfiStr` |
 | `HostHandle` / `HostCtx` | `HostApi` / `PluginCtx` |
@@ -201,7 +201,7 @@ python tools/package.py `
 
 - `cargo test --workspace`：`kite-core` 21 个既有单测全部保留通过；`kite-launcher` 的 hotkey/market/update 既有单测 + 新增 launcher 纯逻辑单测（分类 Tab 循环与过滤映射、插件关键字前缀规则、星标计数、收藏规则等）；`kite-sdk` 单测 + doctest。
 - `kite-preview`：见上；`docs/screenshots/` 中的图片即由它输出（BMP 原图 + PNG 预览）。
-- `scripts/isolated_run_test.py`（照 Lumen 模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
+- `scripts/isolated_run_test.py`（照 参考实现 模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
   ```powershell
   python scripts/isolated_run_test.py --exe D:\path\to\kite.exe
   ```

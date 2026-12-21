@@ -3,7 +3,7 @@ name = "kite-sdk"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Rust + CPUI extension SDK for the Kite launcher (Lumen plugin ABI v1)"
+description = "Rust + CPUI extension SDK for the Kite launcher (Kite plugin ABI v1)"
 publish = false
 
 [dependencies]

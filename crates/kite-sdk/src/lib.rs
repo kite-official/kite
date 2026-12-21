@@ -1,4 +1,4 @@
-//! Kite plugin SDK (Lumen plugin ABI v1).
+//! Kite plugin SDK (Kite plugin ABI v1).
 //!
 //! Plugins are ordinary Rust dynamic libraries (`cdylib`) built against **the same** `cpui`
 //! version as Kite. At runtime Kite hands the plugin a `&mut cpui::Ui<'_>` that owns the
@@ -6,7 +6,7 @@
 //! widget set, and talks back to the host through [`PluginCtx`] (clipboard, opening links,
 //! notifications, changing the search query, closing the launcher).
 //!
-//! This is the Lumen plugin ABI v1, shipped under the `kite-sdk` crate name (crate path
+//! This is the Kite plugin ABI v1, shipped under the `kite-sdk` crate name (crate path
 //! `kite_sdk`). The old GPUI-based `kite-sdk` 0.1 extension ABI has been retired; existing
 //! extensions must be rewritten against this trait and rebuilt.
 //!
@@ -316,32 +316,32 @@ pub mod __private {
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:ty) => {
-        static __LUMEN_PLUGIN_MANIFEST: $crate::PluginManifest = $crate::PluginManifest::of::<$plugin>();
+        static __KITE_PLUGIN_MANIFEST: $crate::PluginManifest = $crate::PluginManifest::of::<$plugin>();
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_abi_version() -> u32 {
+        pub extern "C" fn kite_plugin_abi_version() -> u32 {
             $crate::ABI_VERSION
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_cpui_version() -> $crate::FfiStr {
+        pub extern "C" fn kite_plugin_cpui_version() -> $crate::FfiStr {
             $crate::FfiStr::from_static($crate::CPUI_VERSION)
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_manifest() -> *const $crate::PluginManifest {
-            &__LUMEN_PLUGIN_MANIFEST
+        pub extern "C" fn kite_plugin_manifest() -> *const $crate::PluginManifest {
+            &__KITE_PLUGIN_MANIFEST
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_create(
+        pub extern "C" fn kite_plugin_create(
             host: *const $crate::HostApi,
         ) -> *mut ::core::ffi::c_void {
             unsafe { $crate::__private::create::<$plugin>(host) }
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_render(
+        pub extern "C" fn kite_plugin_render(
             instance: *mut ::core::ffi::c_void,
             ui: *mut ::core::ffi::c_void,
             query_ptr: *const u8,
@@ -351,7 +351,7 @@ macro_rules! export_plugin {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn lumen_plugin_destroy(instance: *mut ::core::ffi::c_void) {
+        pub extern "C" fn kite_plugin_destroy(instance: *mut ::core::ffi::c_void) {
             unsafe { $crate::__private::destroy::<$plugin>(instance) }
         }
     };

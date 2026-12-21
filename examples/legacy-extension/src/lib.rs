@@ -4,8 +4,8 @@
 //! 入口，由它返回一个内含 GPUI 回调的 `ExtensionDescriptor`；之后宿主再按需解析
 //! `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1` 等可选符号。
 //!
-//! 新版 Kite 改用 CPUI + Lumen 插件 ABI v1，只认 `lumen_plugin_*` 导出符号。这个 crate 故意
-//! **只导出旧的 `kite_extension_entry_v1`**（返回空指针），不导出任何 `lumen_plugin_*` 符号：
+//! 新版 Kite 改用 CPUI + Kite 插件 ABI v1，只认 `kite_plugin_*` 导出符号。这个 crate 故意
+//! **只导出旧的 `kite_extension_entry_v1`**（返回空指针），不导出任何 `kite_plugin_*` 符号：
 //! 把它编译成 DLL 放进扩展目录后，宿主应当明确识别出这是旧版 GPUI 协议，并报告
 //! 「旧版 GPUI 协议不兼容」，而不是静默忽略或崩溃。
 //!

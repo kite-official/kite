@@ -41,7 +41,7 @@ Isolation
 How windows on the private desktop are observed
 -----------------------------------------------
 The test process itself stays on the normal desktop. ``EnumDesktopWindows(hdesk, ...)`` works
-for any desktop of the same window station, so no helper process is needed (the Lumen
+for any desktop of the same window station, so no helper process is needed (the 参考实现
 reference smoke script uses the same approach; verified against CPUI 0.4.2 / winit 0.30 here).
 Each poll records PID, title, window class and ``IsWindowVisible``. Only windows whose title is
 exactly ``Kite`` count as the main window: CPUI/winit always owns a small visible

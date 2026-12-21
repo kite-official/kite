@@ -1,4 +1,4 @@
-# Kite → CPUI（Lumen 方案）迁移决策记录
+# Kite → CPUI（CPUI 插件方案）迁移决策记录
 
 > 对应 `MIGRATE_TO_CPUI_PROMPT.md` §1「遇到本文件未覆盖且影响正确性的选择：先记录决策并说明理由，采用最保守、可回退的方案」。
 > 记录时间：分支 `migrate/cpui`。所有决策在实施前/实施中写下，回退方式一并说明。
@@ -15,7 +15,7 @@
 | D6 | 拖入 `.zip` / `.dll` 安装 | CPUI 原生文件拖放（`Ui::dropped_files()` / `files_hovering()`） | 移除仅 GPUI 测试用的 `KITE_TEST_DROP` 注入钩子 |
 | D7 | 收藏拖拽排序 / 无限滚动 | 自绘指针状态机 + 右键「上移/下移」降级；末尾「加载更多」按钮 | 拖拽真机手感待确认；分页不再用 `ScrollHandle::on_scroll` |
 | D8 | 计算器复制、剪贴板 | `ui.copy_text`（CPUI 平台剪贴板）+ `Action::CopyText` 逻辑保留 | 真实剪贴板写入待真机确认 |
-| D9 | 扩展系统 | Lumen ABI v1：`lumen_plugin_*` + `HostApi` + `HostBridge` 队列 + `catch_unwind` | 旧 GPUI 扩展不兼容（显式报错）；不再支持旧的 `kite_extension_input_v1/_caret/_mouse_v1` |
+| D9 | 扩展系统 | Kite 插件 ABI v1：`kite_plugin_*` + `HostApi` + `HostBridge` 队列 + `catch_unwind` | 旧 GPUI 扩展不兼容（显式报错）；不再支持旧的 `kite_extension_input_v1/_caret/_mouse_v1` |
 | D10 | `KITE_DATA_DIR` 隔离 | 在 `kite-core::usage::{config_dir,cache_dir}` 增加 opt-in 环境变量覆盖 | 默认路径/行为与旧版完全一致；单测不改 |
 | D11 | `settings.json` 外观字段 | 新增 `appearance: "system"｜"light"｜"dark"`（`#[serde(default)]`） | 旧文件缺字段自动按 `system` 读取，向后兼容 |
 | D12 | 构建系统/渲染依赖 | 删除 GPUI/D3D11 补丁、shader、`image`、`raw-window-handle`；`cpui = "=0.4.2"` | `cargo tree` 不再含 gpui/d3d/shader |
@@ -44,7 +44,7 @@
 - 主面板失焦自动隐藏逻辑只作用于 MAIN；设置/分离窗口不受失焦隐藏影响（沿用旧版「设置像分离窗口一样保持打开」的行为）。
 
 **取舍/已知限制**：
-- `PluginHost` 同一时刻只持有一个活跃实例（与 Lumen 参考实现一致）。`Ctrl+D` 时把同一实例交给分离窗口渲染并隐藏主面板；再次用热键唤回主面板会关闭分离窗口并销毁实例（旧 GPUI 版可同时存在两个独立视图）。这是保守方案，避免跨窗口共享 `&mut Ui` 与多实例生命周期的复杂度；`docs/migration-map.md` 的 §8 相应项标「已实现（单实例约束）」。
+- `PluginHost` 同一时刻只持有一个活跃实例（与 参考实现 参考实现一致）。`Ctrl+D` 时把同一实例交给分离窗口渲染并隐藏主面板；再次用热键唤回主面板会关闭分离窗口并销毁实例（旧 GPUI 版可同时存在两个独立视图）。这是保守方案，避免跨窗口共享 `&mut Ui` 与多实例生命周期的复杂度；`docs/migration-map.md` 的 §8 相应项标「已实现（单实例约束）」。
 - 关闭主窗口（Alt+F4 / `close_requested(MAIN)`）→ `quit_requested` → 下一次 `update` 调用 `app.quit()`（等价旧版关闭窗口退出应用/托盘「退出」）。设置窗口 Esc / 关闭按钮只关设置；分离窗口 Esc / 关闭按钮只关分离窗口并销毁插件。
 
 **回退**：若目标机多窗口出现异常，可把 settings/detached 的 `open_window` 分支改为带 `page` 状态的主窗口页面模式；字段 `settings_tab`、`detached` 已把状态集中在 `LauncherApp`。
@@ -110,13 +110,13 @@
 - `kite-core::calc::evaluate` 与结果置顶逻辑原样保留：`Category::Calculator`、`Action::CopyText`、`icon "="`、`accent ACCENT_CYAN (0x22D3EE)`、subtitle `"{query}  ·  回车复制结果"`、title `"= {value}"`。
 - 复制：CPUI `Ui::copy_text` → 平台剪贴板；`usage.record("calc:inline")`；`notice = "已复制计算结果：{value}"`（随后以自绘状态条显示）。真实剪贴板写入待真机确认（§7 约束）。
 
-## D9. 扩展系统（Lumen ABI v1）与插件生命周期
+## D9. 扩展系统（Kite 插件 ABI v1）与插件生命周期
 
-- `crates/kite-sdk` 重写为 `lumen-plugin-sdk` 的等价体（crate 名保留 `kite-sdk`，路径 `kite_sdk`）：`ABI_VERSION = 1`、`CPUI_VERSION = "0.4.2"`、`FfiStr`、`HostApi`、`PluginCtx`、`PluginManifest`、`Plugin` trait、`export_plugin!`、`__private::{create, render, destroy}`（`render` 内 `catch_unwind`，返回 0/1/2）、`lumen_plugin_abi_version / cpui_version / manifest / create / render / destroy` 六个导出符号。旧 GPUI SDK 内容整体废弃，`crates/kite-sdk/gpui/` 删除。
-- `crates/kite-launcher/src/plugins.rs` 重写为 Lumen `PluginHost` 模式并保留 Kite 需求：
+- `crates/kite-sdk` 重写为 `reference-plugin-sdk` 的等价体（crate 名保留 `kite-sdk`，路径 `kite_sdk`）：`ABI_VERSION = 1`、`CPUI_VERSION = "0.4.2"`、`FfiStr`、`HostApi`、`PluginCtx`、`PluginManifest`、`Plugin` trait、`export_plugin!`、`__private::{create, render, destroy}`（`render` 内 `catch_unwind`，返回 0/1/2）、`kite_plugin_abi_version / cpui_version / manifest / create / render / destroy` 六个导出符号。旧 GPUI SDK 内容整体废弃，`crates/kite-sdk/gpui/` 删除。
+- `crates/kite-launcher/src/plugins.rs` 重写为 参考实现 `PluginHost` 模式并保留 Kite 需求：
   - 发现顺序：`KITE_PLUGIN_DIR`（设置后**覆盖**发现，测试用）→ `KITE_EXTENSIONS_DIR`（优先扫描的目录）→ `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR`/extensions）→ `<exe>/extensions/*.dll` → `<exe>/kite_ext_*.dll`（仅前缀匹配）。
-  - 校验顺序：`lumen_plugin_abi_version` 存在 → ABI == 1 → `lumen_plugin_cpui_version` == `CPUI_VERSION`（精确）→ `lumen_plugin_manifest` 非空且 id/name/keyword 合法、keyword 为无空格 ASCII 且不与其他插件冲突 → `create/render/destroy` 导出齐全。错误收集到 `extension_errors` 展示在「扩展管理」红条。
-  - **旧协议识别**：`lumen_plugin_abi_version` 缺失但存在 `kite_extension_entry_v1` → 明确错误「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」；两者都没有 → 视为无关 DLL 静默跳过（不误报系统 DLL）。
+  - 校验顺序：`kite_plugin_abi_version` 存在 → ABI == 1 → `kite_plugin_cpui_version` == `CPUI_VERSION`（精确）→ `kite_plugin_manifest` 非空且 id/name/keyword 合法、keyword 为无空格 ASCII 且不与其他插件冲突 → `create/render/destroy` 导出齐全。错误收集到 `extension_errors` 展示在「扩展管理」红条。
+  - **旧协议识别**：`kite_plugin_abi_version` 缺失但存在 `kite_extension_entry_v1` → 明确错误「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本（重新用 kite-sdk 0.2 编译）」；两者都没有 → 视为无关 DLL 静默跳过（不误报系统 DLL）。
   - `disabled`（`settings.disabled_extensions`，按插件 id）、`pending_delete` / `pending_replace`（延迟删除/替换）、`extension_sources`、`market::validate_extension_dll`、搜索条目 `Category::Extension`（`Action::OpenExtension{ext_index, command_index:0}`）、商店安装校验均保留或适配。
   - `HostBridge` 队列命令：`CopyText / OpenUrl / Notify / SetQuery / ClosePlugin / Hide`，在 `plugins.render` 返回后 drain；`OpenUrl` 仅放行 `http://`、`https://`、`mailto:`（大小写不敏感），其它提示「仅支持打开 http/https/mailto 链接」。
   - 生命周期：查询以 `<keyword>` + 空白开头 → `ensure_active_plugin` 调 `create`；每帧把宿主 `&mut Ui` 以 `*mut c_void` 交给 `render`；Esc / 删掉关键字 / 隐藏主面板 / 关闭分离窗口 / 离开设置等 → `deactivate()` 调 `destroy`。`render` 返回 1 → 记「发生内部错误（已安全拦截）」并展示错误页（不拖垮宿主）；返回 2 / 未知状态做保守错误处理。

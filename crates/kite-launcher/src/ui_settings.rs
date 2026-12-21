@@ -970,7 +970,7 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             .text_size(12.0)
             .muted();
     }
-    ui.text("提示：扩展运行在 Lumen ABI v1（CPUI 0.4.2）上；旧版 GPUI 协议扩展无法加载，会在上方给出明确的升级提示。")
+    ui.text("提示：扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上；旧版 GPUI 协议扩展无法加载，会在上方给出明确的升级提示。")
         .text_size(11.0)
         .muted();
 
