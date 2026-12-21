@@ -984,21 +984,29 @@ fn home_body(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             position: align_menu(pos),
         });
     }
+    // Start a favorite drag only from a fresh press. `Response::pressed()`
+    // stays true every frame while the button is held inside the same tile, so
+    // overwriting the state here used to reset `start` (and `active`) each
+    // frame — the drag never crossed the 6 px threshold and dropping on
+    // another tile did nothing (v0.4.1 bug report: favorite drag reorder
+    // stopped working).
     if let Some((from, start)) = pressed {
-        // `from` is the favorite index; find its item by id to get title/icon.
-        let id = favorites.get(from).cloned();
-        let item = id
-            .and_then(|id| rows.iter().find(|(item, _)| item.id == id))
-            .map(|(item, _)| item.clone());
-        if let Some(item) = item {
-            app.favorite_drag = Some(FavoriteDrag {
-                from,
-                start,
-                active: false,
-                title: item.title.clone(),
-                accent: item.accent,
-                icon: item.icon.clone(),
-            });
+        if app.favorite_drag.is_none() {
+            // `from` is the favorite index; find its item by id to get title/icon.
+            let id = favorites.get(from).cloned();
+            let item = id
+                .and_then(|id| rows.iter().find(|(item, _)| item.id == id))
+                .map(|(item, _)| item.clone());
+            if let Some(item) = item {
+                app.favorite_drag = Some(FavoriteDrag {
+                    from,
+                    start,
+                    active: false,
+                    title: item.title.clone(),
+                    accent: item.accent,
+                    icon: item.icon.clone(),
+                });
+            }
         }
     }
     if load_more {
@@ -1235,10 +1243,10 @@ fn context_menu(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
             kinds.push((ContextAction::ToggleFavorite, "收藏", IconName::Star));
         }
     }
-    if matches!(
-        item.action,
-        kite_core::search::Action::LaunchShortcut(_) | kite_core::search::Action::Spawn { .. }
-    ) {
+    // Includes classic desktop apps reported by `Get-StartApps` with a full
+    // executable path as their AppID (e.g. Geek Uninstaller); packaged AUMIDs
+    // keep only the favourite / positional entries.
+    if kite_core::launch::supports_file_actions(&item.action) {
         kinds.push((ContextAction::Reveal, "打开文件位置", IconName::FolderOpen));
         kinds.push((ContextAction::RunAsAdmin, "以管理员身份运行", IconName::Shield));
     }

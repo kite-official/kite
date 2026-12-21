@@ -258,7 +258,7 @@ pub fn can_favorite_item(item: &SearchItem) -> bool {
 }
 
 pub fn supports_context_menu(item: &SearchItem) -> bool {
-    matches!(&item.action, Action::LaunchShortcut(_) | Action::Spawn { .. }) || can_favorite_item(item)
+    kite_core::launch::supports_file_actions(&item.action) || can_favorite_item(item)
 }
 
 /// One step of a background app rescan: the Start Menu shortcut list is

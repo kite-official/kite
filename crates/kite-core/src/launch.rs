@@ -84,6 +84,29 @@ fn launch_via_shell(file: &str, args: &[String], verb: Option<&str>) -> Result<(
     Err("仅支持 Windows".into())
 }
 
+/// `Get-StartApps` reports classic desktop apps with their full executable path
+/// as the AppID (for example `D:\.scoop\apps\geekuninstaller\current\geek.exe`)
+/// while packaged apps use AUMIDs such as `Microsoft.WindowsCalculator_...!App`.
+/// A path-like AppID is a real file on disk, so it can be revealed in Explorer
+/// and elevated just like a shortcut.
+pub fn app_id_path(app_id: &str) -> Option<&std::path::Path> {
+    let path = std::path::Path::new(app_id);
+    if path.is_absolute() && path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Whether `打开文件位置` / `以管理员身份启动` make sense for this action.
+pub fn supports_file_actions(action: &Action) -> bool {
+    match action {
+        Action::LaunchShortcut(_) | Action::Spawn { .. } => true,
+        Action::LaunchAppId(app_id) => app_id_path(app_id).is_some(),
+        _ => false,
+    }
+}
+
 /// Launch an action that maps to an external process or URI.
 /// UI-only actions (copy, extension, hide, settings) return a descriptive error.
 pub fn execute(action: &Action) -> Result<(), String> {
@@ -111,7 +134,10 @@ pub fn run_as_admin(action: &Action) -> Result<(), String> {
         match action {
             Action::LaunchShortcut(path) => launch_via_shell(path, &[], Some("RunAs")),
             Action::Spawn { program, args } => launch_via_shell(program, args, Some("RunAs")),
-            Action::LaunchAppId(_) => Err("商店应用不支持以管理员身份启动".into()),
+            Action::LaunchAppId(app_id) => match app_id_path(app_id) {
+                Some(path) => launch_via_shell(&path.to_string_lossy(), &[], Some("RunAs")),
+                None => Err("商店应用不支持以管理员身份启动".into()),
+            },
             _ => Err("该项目不支持以管理员身份启动".into()),
         }
     }
@@ -127,7 +153,10 @@ pub fn reveal_in_explorer(action: &Action) -> Result<(), String> {
     let path = match action {
         Action::LaunchShortcut(path) => path.clone(),
         Action::Spawn { program, .. } => program.clone(),
-        Action::LaunchAppId(_) => return Err("商店应用不支持打开文件位置".into()),
+        Action::LaunchAppId(app_id) => match app_id_path(app_id) {
+            Some(path) => path.to_string_lossy().into_owned(),
+            None => return Err("商店应用不支持打开文件位置".into()),
+        },
         _ => return Err("该项目没有可在资源管理器中定位的文件".into()),
     };
     #[cfg(windows)]
@@ -163,6 +192,27 @@ mod tests {
         let app_id = Action::LaunchAppId("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into());
         assert!(reveal_in_explorer(&app_id).is_err());
         assert!(run_as_admin(&app_id).is_err());
+    }
+
+    #[test]
+    fn path_like_start_app_ids_support_file_actions() {
+        // Classic desktop apps from `Get-StartApps` carry the full exe path as
+        // their AppID (e.g. Geek Uninstaller via Scoop); packaged apps use an
+        // AUMID and must keep rejecting reveal / elevation.
+        let exe = std::env::current_exe().expect("current exe");
+        let exe_id = exe.to_string_lossy().to_string();
+        assert!(app_id_path(&exe_id).is_some());
+        assert!(supports_file_actions(&Action::LaunchAppId(exe_id)));
+        let packaged = Action::LaunchAppId("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into());
+        assert!(app_id_path("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").is_none());
+        assert!(!supports_file_actions(&packaged));
+        assert!(!supports_file_actions(&Action::LaunchAppId(r"relative\app.exe".into())));
+        assert!(supports_file_actions(&Action::LaunchShortcut("x.lnk".into())));
+        assert!(supports_file_actions(&Action::Spawn {
+            program: "cmd.exe".into(),
+            args: Vec::new()
+        }));
+        assert!(!supports_file_actions(&Action::OpenUri("ms-settings:display".into())));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字` 后按 Enter 进入扩展提供的自定义界面（关键字后可带参数）。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
 
-> **v0.4.1：CPUI 0.4.2 / 插件 ABI v1——不兼容旧 GPUI 扩展！**
+> **v0.4.2：CPUI 0.4.2 / 插件 ABI v1——不兼容旧 GPUI 扩展！**
 > 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Kite 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`kite_plugin_*` 导出符号）。
 
 官网：<https://kite-official.github.io/> · 扩展开发指南（已按插件 ABI v1 / CPUI 重写）：<https://kite-official.github.io/GUIDE.md> · 下载：[Releases](https://github.com/kite-official/kite/releases/latest)
@@ -66,7 +66,7 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | `--show` | 启动后显示主面板（默认） |
 | `--no-hotkey` | 不注册全局热键（排查冲突 / 隔离测试） |
 | `--no-tray` | 不创建托盘图标（隔离测试用） |
-| `--version` / `-V` | 打印 `kite 0.4.1 · cpui 0.4.2 · plugin-abi 1` 后退出 |
+| `--version` / `-V` | 打印 `kite 0.4.2 · cpui 0.4.2 · plugin-abi 1` 后退出 |
 | `--help` / `-h` | 帮助 |
 | `--wait-pid=N` | 等待 PID N 退出后再启动（重启替换用） |
 | `KITE_DATA_DIR` | 配置与数据目录（`settings.json`、`usage.json`、`panic.log`、`extensions/`）；默认 `%APPDATA%\Kite` |
@@ -212,7 +212,7 @@ python tools/package.py `
 ### CI
 
 - `.github/workflows/build.yml` 调用独立仓库 [kite-build-actions](https://github.com/kite-official/kite-build-actions) 的可复用工作流 `build-launcher.yml`（固定 Rust 1.100.0）。
-- 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip` 与 `KiteSetup-<版本>.exe`。当前版本 **v0.4.1**（CPUI / 插件 ABI v1）。
+- 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip` 与 `KiteSetup-<版本>.exe`。当前版本 **v0.4.2**（CPUI / 插件 ABI v1）。
 - 开启 `build_setup: true` 后 CI 用 Inno Setup 6 编译 `installer/kite.iss`，产出 `KiteSetup-<版本>.exe`。
 - 构建不再需要任何着色器步骤。扩展仓库各自带有自包含的 `.github/workflows/release.yml`：检出本扩展与 `kite-official/kite`（兄弟目录）→ 固定 Rust 1.100.0 → `cargo test` / `cargo build --release` → 打包 `kite-ext-<name>-windows-x64.zip` → 上传 artifact；推送 `v*` 标签时自动发布 GitHub Release。扩展商店按 Release 提供新 ABI 版本。
 
@@ -265,7 +265,7 @@ export_plugin!(Hello);
 ## 迁移文档
 
 - [`docs/migration-map.md`](docs/migration-map.md)：迁移前基线（测试数量/耗时）、旧 `Launcher` 66 个状态字段与 21 个界面区块清单（含行号）、每文件 GPUI/Win32 依赖点、目标模块映射、§8 功能对齐清单。
-- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D23）、取舍与回退方案、待真机确认项。
+- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D24）、取舍与回退方案、待真机确认项。
 - [`docs/verification.md`](docs/verification.md)：基线 / 最终测试数量与耗时、依赖树检查、预览命令与截图矩阵、私有桌面冒烟输出（5/5 PASSED）、示例扩展 ABI 探针结果。
 
 ## 许可

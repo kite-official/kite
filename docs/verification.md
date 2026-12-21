@@ -171,6 +171,12 @@ PASSED
 - 7-Zip Help（`7-zip.chm`）图标：`icons.rs` 候选评分 + JUMBO/EXTRALARGE 择优；`icon_from_shortcut("7-Zip Help.lnk")` 实测由修复前 `64×64, bbox 10×10, opaque 77` 变为 `48×48, bbox 35×40, opaque 910`；`7zFM.exe` 仍为 `64×64, opaque 2668`；`kite-preview --query '7-Zip'` 渲染检查三个 7-Zip 图标视觉一致；新增单元测试 `icons::tests::prefers_the_icon_that_fills_its_canvas`。
 - `cargo test --workspace` 全绿、`cargo build --release --workspace` 0 warning；`kite 0.4.1 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.1` CI 成功并发布。
 
+### 2.12 v0.4.2 修复（D24）
+
+- **经典 StartApps 条目的右键菜单**：`kite-core::launch::app_id_path` + `supports_file_actions`，路径型 `LaunchAppId`（如 Geek Uninstaller = `geek.exe` 全路径）在右键菜单中显示「打开文件位置」「以管理员身份运行」，`reveal_in_explorer` / `run_as_admin` 走 exe 路径；打包 AUMID 仍拒绝。单元测试 `path_like_start_app_ids_support_file_actions`；离屏右键 `Geek` 结果截图确认三项菜单（收藏 / 打开文件位置 / 以管理员身份运行）。
+- **收藏拖动排序**：`home_body` 仅在 `favorite_drag.is_none()` 时创建拖动状态，修复按住期间每帧被 `resp.pressed()` 重置 `start/active` 的问题。新增 `tests/favorite_drag.rs`：合成 6 项 / 收藏前 3 项，离屏模拟按下→格内移动→移到目标→松手，断言顺序交换（0→1 与 0→2）并出现「已调整收藏顺序」提示；修复前失败、修复后通过。
+- 测试：core 22、launcher 27+1 ignored、favorite_drag 1、home_scroll 1、sdk 4、doctest 1+1 ignored 全绿；release 构建 0 warning；`kite 0.4.2 · cpui 0.4.2 · plugin-abi 1`；tag `v0.4.2` CI 成功并发布。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；`ShellExecuteW` / PowerShell 启动外部程序、UAC、打开文件位置；真实拖放 `.zip/.dll` 的安装体验；收藏拖拽排序手感；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

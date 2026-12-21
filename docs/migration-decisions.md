@@ -30,6 +30,7 @@
 | D21 | **重新迁移：所有扩展回归旧版布局/功能/样式（用户反馈）** | v0.2.1：JSON 自绘代码编辑器恢复语法着色/行号/折叠/底部工具栏/过滤/toast；monitor/hzero/codehelper/focus/color 按旧截图逐项对齐；见下方 D21 | 宿主 chrome/字体栅格化差异保留；单关键字不变 |
 | D22 | **宿主交互修复：去掉插件视图多余的宿主参数行；恢复 Enter 打开语义与参数透传；修复首次 Ctrl+D 显示主页面** | 见下方 D22（`show_plugin` 门控、`detached_seen_open`/`settings_seen_open` 闩锁） | 输入 `keyword ` 不再自动进入；需 Enter/点击扩展结果 |
 | D23 | **v0.4.1：主窗口顶部 12px 拖动手柄；7-Zip Help（.chm）图标按可见面积择优** | 见下方 D23（`main_ui` 顶部 `.drag_window()`；`icons.rs` 候选打分，`.chm` 改用 48px EXTRALARGE 图标） | 图标缓存首次渲染耗时略增（几十 ms 级） |
+| D24 | **v0.4.2：路径型 `LaunchAppId` 支持「打开文件位置 / 以管理员身份运行」；收藏拖动排序修复** | 见下方 D24（`launch::app_id_path` / `supports_file_actions`；`home_body` 仅在 fresh press 创建 `FavoriteDrag`） | 真 UWP AUMID 仍不支持这两个动作；拖动仅限收藏项 |
 
 ---
 
@@ -217,6 +218,16 @@
 1. **主页上边缘拖动不可用**：旧版 `hitkit.rs` 通过窗口子类化把主窗口顶部 12 px 设为原生 `HTCAPTION` 拖动条（`MAIN_TOP_DRAG_STRIP = 12.`）；迁移到 CPUI 后删除了 hitkit，主窗口无边框但没有任何 `.drag_window()` 区域（只有设置页/分离窗口的标题栏有），所以顶部空白处拖不动。修复：在 `main_ui` 的根 `ui.stack()` 最上层加一个绝对定位的 12 px 高透明容器（`left/right/top 0`、`h(12)`）并 `.drag_window()`。主窗口 header 顶部内边距正好是 `pt(12)`，该条只覆盖搜索框上方的空白边距，不遮挡输入框/按钮；与旧版 strip 高度一致。
 2. **7-Zip Help 图标极小**：它是指向 `7-zip.chm` 的快捷方式。实测 shell 的 JUMBO（256）图像列表对 `.chm` 返回一个 64×64 画布，但真正画出来的只有左上角 10×10 的 glyph（opaque 77 像素）；旧 `hicon_from_image_list` 无条件返回第一个成功的 JUMBO，于是 44 px 图标框里只显示一个小点。同一文件的 EXTRALARGE（48 px）给出正常的 35×40 glyph（910 像素），`SHGetFileInfo(LARGEICON)` 为 32 px / 413 像素。修复：`icons.rs` 改为候选打分——`icon_bbox` 计算不透明包围盒，`icon_score = (可见最大边, opaque 像素数)`，`keep_better_icon` 在 `PrivateExtractIcons(64)` / JUMBO / EXTRALARGE / `ExtractIconEx` / `SHGetFileInfo(32)` 候选中择优；`bitmap_from_image_list` 同时取 JUMBO 与 EXTRALARGE 并择优，`icon_from_file`、`shell_icon`、`icon_from_app_id` 全部走该逻辑。修复后 7-Zip Help 使用 48×48（bbox 35×40）图标，`kite-preview --query '7-Zip'` 中与 7-Zip / 7-Zip File Manager 图标大小一致；7zFM 仍取 64×64（2668 像素）不变。新增单元测试 `prefers_the_icon_that_fills_its_canvas`（合成 64 画布角落 10px glyph vs 48 画布 35×40 glyph，先后顺序无关地择优）。
 3. **版本与发布**：`0.4.0 → 0.4.1`（root `Cargo.toml` / `Cargo.lock` / README / 官网 / GUIDE 的当前版本引用；历史 "从 v0.4.0 起" 保留）；tag `v0.4.1` 触发 CI Build + Release（`KiteSetup-0.4.1.exe` + `kite-windows-x64.zip`）。扩展版本不变（仍兼容 v0.4.x）。
+
+## D24. v0.4.2：Geek Uninstaller 右键菜单补全 + 收藏拖动排序修复（用户反馈）
+
+1. **Geek Uninstaller 右键只有「收藏」，没有「打开文件位置」「以管理员身份运行」**：它来自 `Get-StartApps`（`AppID = D:\.scoop\apps\geekuninstaller\current\geek.exe`，即**完整 exe 路径**），不是开始菜单 `.lnk` —— `indexer::is_noise` 会过滤标题含 `uninstall`/`卸载` 的快捷方式（旧版也如此），所以经典桌面应用有时以 `Action::LaunchAppId` 出现。旧条件 `matches!(action, LaunchShortcut | Spawn)` 只给这两类加 Reveal/RunAsAdmin，且 `launch::reveal_in_explorer` / `run_as_admin` 对所有 `LaunchAppId` 一律报「商店应用不支持…」。
+   修复（`kite-core/src/launch.rs` + `ui.rs` + `launcher.rs`）：
+   - 新增 `app_id_path(app_id) -> Option<&Path>`：仅当 AppID 是**绝对路径且文件存在**时返回路径；新增 `supports_file_actions(action)`：`LaunchShortcut | Spawn` 恒真，`LaunchAppId` 仅路径型为真，其余 false。
+   - `context_menu` 与 `supports_context_menu` 改用 `supports_file_actions`；`reveal_in_explorer` 对路径型 `LaunchAppId` 用 `explorer.exe /select,"<exe>"`，`run_as_admin` 用 `Start-Process -FilePath '<exe>' -Verb RunAs`。真 UWP AUMID（如 `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`）保持原拒绝逻辑。
+   - 验证：新单元测试 `launch::tests::path_like_start_app_ids_support_file_actions`；离屏探针右键 Geek 结果（`--query Geek`）截图 `screenshots-work/probe/ctx-geek.png` 显示 收藏 / 打开文件位置 / 以管理员身份运行 三项；UI 仍显示「开始菜单 · 商店应用」副标题（与旧行为一致）。
+2. **主页收藏项拖动排序不可用**：`home_body` 在 `resp.pressed()` 为真时**每帧**重设 `app.favorite_drag = Some(FavoriteDrag { start: 当前指针, active:false, .. })`；CPUI 的 `Response::pressed()` 在整个按住期间（指针仍在同一格内）都为真，于是 `start` 每帧跟着指针走、距离永远到不了 6px 阈值，`active` 永远 false；拖到另一格时又被重置成 inactive，松手自然不排序。修复：只在 `app.favorite_drag.is_none()` 时（fresh press）创建拖动状态；之后按住移动/跨格/松手由 `main_ui` 顶部的状态机与 `home_body` 的 `fav_rects` 完成。新增确定性离屏回归测试 `crates/kite-launcher/tests/favorite_drag.rs`（合成 6 项、收藏前 3 项；模拟按下→格内移动 4 帧→移到目标格→松手）：验证拖动在格内越过阈值后 `active=true`、`start` 不被改写、松手后收藏顺序交换并提示「已调整收藏顺序」，再做一次向下拖动到第 3 位；修复前该测试失败（顺序不变）。
+3. **版本**：`0.4.1 → 0.4.2`（Cargo/README/官网/GUIDE 当前版本），tag `v0.4.2` 触发 CI Build + Release；扩展版本不变。
 
 ## 其它行为细节（保守沿用旧版）
 
