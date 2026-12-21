@@ -26,10 +26,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::GUID;
 
-/// The application icon (tray icon / window icon) loaded from `assets/kite.ico`
-/// next to the executable or in the repository `assets/` directory.
-pub fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+/// Embedded copy of `assets/kite.ico` so the tray icon also works when the
+/// packaged `kite.exe` is shipped without an `assets/` directory beside it.
+const EMBEDDED_ICO: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/kite.ico"));
+
+fn load_icon_file(path: &std::path::Path) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_LOADFROMFILE, LoadImageW};
+    let w = wide(&path.to_string_lossy());
+    unsafe {
+        LoadImageW(
+            std::ptr::null_mut(),
+            w.as_ptr(),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE,
+        )
+    }
+}
+
+/// The application icon (tray icon / window icon) loaded from `assets/kite.ico`
+/// next to the executable or in the repository `assets/` directory, falling
+/// back to the copy embedded in the binary.
+pub fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -48,17 +67,16 @@ pub fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
         if !path.exists() {
             continue;
         }
-        let w = wide(&path.to_string_lossy());
-        let handle = unsafe {
-            LoadImageW(
-                std::ptr::null_mut(),
-                w.as_ptr(),
-                IMAGE_ICON,
-                0,
-                0,
-                LR_LOADFROMFILE,
-            )
-        };
+        let handle = load_icon_file(&path);
+        if !handle.is_null() {
+            return handle;
+        }
+    }
+    // Packaged layout (kite.exe without sibling assets): write the embedded
+    // ICO to a temp file once and let the shell load it from there.
+    let fallback = std::env::temp_dir().join("kite-tray-icon.ico");
+    if std::fs::write(&fallback, EMBEDDED_ICO).is_ok() {
+        let handle = load_icon_file(&fallback);
         if !handle.is_null() {
             return handle;
         }
