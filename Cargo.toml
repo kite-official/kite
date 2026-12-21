@@ -2,17 +2,12 @@
 resolver = "3"
 # The launcher workspace only contains `crates/*`. Extensions live in their own
 # repositories (see README.md) and are installed from 设置 → 扩展商店, so a fresh
-# clone has no `extensions/` directory at all — a `extensions/*` member glob
+# clone has no `extensions/` directory at all — an `extensions/*` member glob
 # would make every cargo command fail. Local checkouts under `extensions/` stay
-# out of this workspace (`exclude`) and build as standalone crates; the
-# extension build workflow stages an extension into `extensions/ext-under-test`
-# and registers it as an explicit member before building it here.
+# out of this workspace (`exclude`) and build as standalone crates against the
+# published `kite-sdk`; `examples/` holds the standalone sample extensions.
 members = ["crates/*"]
-exclude = ["extensions", "crates/kite-sdk/gpui"]
-
-# Unify gpui_platform's crates.io gpui dependency with the patched copy.
-[patch.crates-io]
-gpui = { path = "crates/kite-sdk/gpui" }
+exclude = ["extensions", "examples"]
 
 [workspace.package]
 version = "0.3.8"
@@ -20,17 +15,12 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-# Patched 0.3.0: exposes `App::element_arena_handle` so extension DLLs, which
-# each statically link their own gpui copy, can allocate elements into the
-# launcher's cleared-per-draw arena instead of their never-cleared fallback.
-gpui = { path = "crates/kite-sdk/gpui", default-features = false, features = ["font-kit"] }
-gpui_platform = "=0.3.0"
+# CPUI 0.4.2: pure-CPU immediate-mode GUI, no GPU / WebView dependency.
+cpui = "=0.4.2"
 kite-core = { path = "crates/kite-core" }
 kite-sdk = { path = "crates/kite-sdk" }
 async-channel = "2.5"
-image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = "0.9"
-raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-sys = { version = "0.61", features = [
@@ -55,8 +45,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+panic = "unwind"
 
 [profile.dev]
-# GPUI is slow to build and run in a fully unoptimized debug profile; keep
-# dependencies optimized while the workspace crates stay debuggable.
+# CPUI's software renderer is usable in a fully unoptimized debug profile, so
+# workspace crates stay debuggable while dependencies use the default opt-level.
 opt-level = 0

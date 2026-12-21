@@ -1,14 +1,10 @@
 [package]
 name = "kite-sdk"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Rust + GPUI extension SDK for the Kite launcher"
+description = "Rust + CPUI extension SDK for the Kite launcher (Lumen plugin ABI v1)"
 publish = false
 
-# The patched gpui copy is bundled inside the SDK directory so extension
-# crates only ever depend on `kite-sdk` (access GPUI through
-# `kite_sdk::gpui` / `kite_sdk::prelude::*`). Keep this feature set in sync
-# with the launcher's workspace dependency.
 [dependencies]
-gpui = { path = "gpui", default-features = false, features = ["font-kit"] }
+cpui = "=0.4.2"
