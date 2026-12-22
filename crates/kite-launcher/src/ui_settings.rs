@@ -1039,7 +1039,7 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             Style::row()
                 .w_fill()
                 .px(12.0)
-                .py(10.0)
+                .py(9.0)
                 .gap(12.0)
                 .items_center()
                 .rounded(8.0)
@@ -1049,19 +1049,22 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         )
         .children(|ui| {
             extension_tile(ui, icon, accent);
-            ui.column().w_fill().gap(4.0).children(|ui| {
+            ui.column().w_fill().gap(3.0).children(|ui| {
+                // v0.4.6 follow-up: keyword keycap sits on the title/meta line
+                // (per user's annotated screenshot) instead of a third line, so
+                // each row is shorter and all six extensions fit on one page.
                 ui.row().items_center().gap(8.0).children(|ui| {
                     ui.text(&plugin.name).text_size(13.5).font_semibold();
                     ui.text(&meta_text)
                         .text_size(10.5)
                         .text_color(theme::dim(&t));
+                    keycap(ui, &plugin.keyword);
                 });
                 ui.text(&description)
                     .text_size(11.5)
                     .muted()
                     .truncate()
                     .w_fill();
-                keycap(ui, &plugin.keyword);
             });
             ui.row().items_center().gap(8.0).children(|ui| {
                 // Old 38×22 toggle switch.

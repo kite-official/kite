@@ -201,6 +201,7 @@ PASSED
 - 设置窗口恢复 780×684；`ui_settings.rs` 中扩展管理/商店按 920c8d4 的 GPUI `render_settings_installed` / `render_settings_market` / `render_extension_row` / `settings_search_box` 重写（34 px 搜索框、旧页头/行/开关/版本徽标/更新到/重启生效/卸载、空态/错误/加载更多/已加载全部结果、复制开发提示词、商店距底 180 px 自动翻页；`settings_scroll_top` 生效）。
 - 新增离屏测试 `crates/kite-launcher/tests/settings_tabs.rs`（3 个，全部通过）：扩展管理搜索输入→无匹配→清空 ×；商店 tab 切换（预载不触发网络）、页头/空态复制提示词、loading/error 卡片；短列表不自动加载。`ui_settings::tests` +3（icon/accent/author 映射、`market_should_autoload` 阈值与 guards）。`cargo test --workspace` 全绿；release 0 warning。
 - 离屏截图（`kite-preview`；真实扩展目录 + `--demo-market` / `--demo-market-empty`）更新 `docs/screenshots/settings-general.png`、`settings-general-light.png`、`settings-installed.png`、`settings-market.png`，均 780×684；对照旧 `old-shots/gpui-site/store.png`、`store-empty.png`：页头/搜索框/5 行仓库/版本徽标/★/已安装+重新安装/已加载全部结果/空态 callout 布局一致；安装版 6 行旧式图标+开关+卸载。
+- 用户标注图调整（v0.4.6 内）：keyword keycap 移到标题/元信息同行末尾；列 gap 4→3、行 py 10→9；离屏复测 `settings-installed-v046b` 6 项全部一屏显示、无滚动条；其余 tabs 截图与测试不受影响。
 - 工具：`KITE_TEST_SETTINGS_TAB=installed|market`；`kite-preview --demo-market`/`--demo-market-empty`。
 - 未覆盖：ABI v1 缺少 author/icon/accent/多命令，已知官方扩展按旧值映射、未知扩展回退 DLL 名 + Plug 图标（需扩 ABI 才能完全还原任意扩展）；真实桌面点击/复制/开关/卸载/安装等交互由用户在主屏幕确认（自动验证仅覆盖离屏点击与状态渲染）。
 - 版本：`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
