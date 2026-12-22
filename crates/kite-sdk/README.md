@@ -3,8 +3,9 @@
 `kite-sdk` 是 [Kite](https://kite-official.github.io/) 启动器的 Rust 扩展开发包：用 Rust + [CPUI](https://crates.io/crates/cpui) 0.4.2 编写原生插件，编译为 `cdylib` DLL，由 Kite 在运行时加载。
 
 - crate 名称：`kite-sdk`，Rust 路径：`kite_sdk`
-- crate 版本：`0.2.0`（独立发版，不跟随启动器版本；`publish = false`）
-- ABI 版本：`ABI_VERSION = 1`（导出 `kite_plugin_*` 符号）
+- crate 版本：`0.3.0`（独立发版，不跟随启动器版本；`publish = false`）
+- ABI 版本：`ABI_VERSION = 1`（导出 6 个必选 `kite_plugin_*` 符号 + 可选的 `kite_plugin_metadata`）
+- 元数据：`Plugin::AUTHOR` / `ICON` / `ACCENT` / `HOMEPAGE` → `PluginMetadata`（SDK 0.3 新增，可选导出；旧 SDK 0.2 插件没有它仍可加载）
 - CPUI 版本：`CPUI_VERSION = "0.4.2"`（必须与宿主完全一致）
 
 > **重要：旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行，必须重写并重新编译。**
@@ -63,6 +64,10 @@ impl Plugin for HelloPlugin {
     const KEYWORD: &'static str = "hello";
     const DESCRIPTION: &'static str = "A minimal extension";
     const VERSION: &'static str = "0.1.0";
+    const AUTHOR: &'static str = "Your Name";
+    const ICON: &'static str = "Sparkle";           // CPUI IconName 变体名（见 IconName::ALL）
+    const ACCENT: u32 = 0x7C9CFF;                     // 设置页图标/开关强调色 0xRRGGBB
+    const HOMEPAGE: &'static str = "https://github.com/you/kite-ext-hello";
 
     fn new(_host: &HostApi) -> Self {
         Self { clicks: 0 }
@@ -123,16 +128,17 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 | `kite_plugin_abi_version()` | 返回值必须等于 `ABI_VERSION`，即 **`1`** |
 | `kite_plugin_cpui_version()` | 返回值必须等于 `CPUI_VERSION`，即 **`"0.4.2"`**（与宿主编译所用 CPUI 完全一致） |
 | `kite_plugin_manifest()` | 必须可解析且非空：`id` / `name` / `keyword` 非空，`keyword` 为无空格的 ASCII 文本且不与其他已加载插件重复；`manifest.abi_version` 由 SDK 填入 `ABI_VERSION`（`1`） |
+| `kite_plugin_metadata()`（可选，SDK 0.3+） | 若存在则读取 `PluginMetadata`（`abi_version` 必须为 `1`）；缺失或版本不匹配时按空元数据回退，不影响加载 |
 
 任何一项不匹配或缺少必需符号，DLL 都不会被加载，宿主会在设置页的「扩展」卡片中给出错误原因。因此：
 
 - 依赖里写 **`cpui = "=0.4.2"`**（精确版本），不要用 `^0.4.2` 或更新的版本；
 - 建议使用与宿主相同的 Rust 工具链与目标（Windows x64 / MSVC）构建；
-- SDK 的 crate 版本（`0.2.0`）与 ABI 版本（`1`）是两回事：ABI v1 期间 SDK 小版本升级不会改变导出符号与调用约定。
+- SDK 的 crate 版本（`0.3.0`）与 ABI 版本（`1`）是两回事：ABI v1 期间 SDK 小版本升级不会改变必选导出符号与调用约定。SDK 0.3 新增的 `kite_plugin_metadata` 是**可选**导出，旧 SDK 0.2 编译的插件没有它仍能加载。
 
 ### 3.2 导出符号表
 
-`export_plugin!(MyPlugin);` 会生成下列 **6 个** C 符号（名字保持 `kite_plugin_*`，与 Kite 插件 ABI v1 一致）：
+`export_plugin!(MyPlugin);` 会生成下列 **6 个必选** C 符号 + **1 个可选**元数据符号（名字保持 `kite_plugin_*`，与 Kite 插件 ABI v1 一致）：
 
 | 符号 | 签名 | 作用 |
 | --- | --- | --- |
@@ -142,6 +148,7 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 | `kite_plugin_create` | `extern "C" fn(host: *const HostApi) -> *mut c_void` | 进入插件时创建实例并调用 `Plugin::new`；`host` 为空或 `new` panic 时返回空指针 |
 | `kite_plugin_render` | `extern "C" fn(instance: *mut c_void, ui: *mut c_void, query_ptr: *const u8, query_len: usize) -> u32` | 每帧绘制，调用 `Plugin::ui`；返回 `0` 成功 / `1` 插件 panic / `2` 参数错误 |
 | `kite_plugin_destroy` | `extern "C" fn(instance: *mut c_void)` | 销毁插件实例（空指针安全）；离开插件或隐藏启动器时调用 |
+| `kite_plugin_metadata`（可选，SDK 0.3+） | `extern "C" fn() -> *const PluginMetadata` | 返回静态 `PluginMetadata`：`abi_version` / `accent` / `author` / `icon` / `homepage`；仅用于 设置 → 扩展管理 的作者、着色图标与项目主页链接，不参与加载校验 |
 
 说明：
 
@@ -160,6 +167,18 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 | `description` | `FfiStr` | `Plugin::DESCRIPTION` | 搜索结果与设置页中的一句话描述 |
 | `version` | `FfiStr` | `Plugin::VERSION` | 插件版本，默认 `"0.1.0"` |
 
+### 3.4 `PluginMetadata` 字段（SDK 0.3+，可选导出）
+
+由 `export_plugin!` 额外导出为 `kite_plugin_metadata()`；旧 SDK 0.2 插件没有该符号，宿主按「空值/0」处理：作者回退 DLL 名、图标回退通用插头图标、强调色回退宿主 accent、不显示主页链接。
+
+| 字段 | 类型 | 来源 | 说明 |
+| --- | --- | --- | --- |
+| `abi_version` | `u32` | 自动填 `ABI_VERSION` | 必须为 `1`，否则宿主忽略整份元数据 |
+| `accent` | `u32` | `Plugin::ACCENT` | 设置页图标块与开关的强调色 `0xRRGGBB`；`0` = 宿主 accent |
+| `author` | `FfiStr` | `Plugin::AUTHOR` | 作者/发布者，显示在 `vX · 作者 · 用户安装`；空 = 回退 DLL 名 |
+| `icon` | `FfiStr` | `Plugin::ICON` | CPUI `IconName` 变体名（如 `"Timer"`、`"Braces"`、`"Palette"`、`"Database"`、`"FileConfig"`；大小写不敏感；也接受旧 `icons/timer.svg` 资源名）；空/未知 = 通用插头图标 |
+| `homepage` | `FfiStr` | `Plugin::HOMEPAGE` | 项目主页 URL；仅 `http://` / `https://` 会在扩展管理行显示外链图标（tooltip 显示 URL，点击用默认浏览器打开） |
+
 ---
 
 ## 4. `Plugin` trait
@@ -171,6 +190,10 @@ pub trait Plugin: 'static {
     const KEYWORD: &'static str;
     const DESCRIPTION: &'static str;
     const VERSION: &'static str = "0.1.0";
+    const AUTHOR: &'static str = "";    // 作者（设置页）；空 = 回退 DLL 名
+    const ICON: &'static str = "";      // CPUI IconName 变体名，如 "Timer"；空 = 通用插头图标
+    const ACCENT: u32 = 0;              // 强调色 0xRRGGBB；0 = 宿主 accent
+    const HOMEPAGE: &'static str = "";  // 项目主页 https://…；空 = 不显示链接
 
     fn new(host: &HostApi) -> Self;
     fn ui(&mut self, ui: &mut Ui<'_>, ctx: &mut PluginCtx<'_>);
@@ -180,7 +203,7 @@ pub trait Plugin: 'static {
 - **`new(host: &HostApi) -> Self`**：用户进入关键字模式时调用一次。`host` 是原始宿主服务表（也可在 `ui` 里通过 `ctx.host()` 取得）；`HostApi` 是 `Copy` 的，且只在插件实例存活期间有效。在这里初始化状态、读取所需环境。
 - **`ui(&mut self, ui: &mut Ui<'_>, ctx: &mut PluginCtx<'_>)`**：每帧调用一次。CPUI 是**即时模式**：每次都要把完整界面画出来，不要缓存控件或元素。用 `ui.heading / ui.text / ui.button / ui.row / ui.column / ui.text_input` 等控件绘制；控件交互（`clicked()`、`changed()` 等）在本次调用中直接读取。
 - **状态**放在 `Self` 里，随实例创建/销毁；`ui` 不调用时不会重绘，需要刷新时让宿主重新渲染（例如由控件交互驱动）。
-- `VERSION` 有默认值 `"0.1.0"`，可按需覆盖。
+- `VERSION` 有默认值 `"0.1.0"`，可按需覆盖。`AUTHOR` / `ICON` / `ACCENT` / `HOMEPAGE` 都有默认值（空 / 0），只影响 设置 → 扩展管理 的展示；建议填写以在扩展管理页显示作者、专属图标与项目主页链接。
 - 不要在 `ui` 里做长时间阻塞或耗时计算；它运行在宿主 UI 线程上。
 
 ---
@@ -303,12 +326,12 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 ## 9. 新旧对照表
 
-旧版扩展基于 GPUI（`kite-sdk` 0.1，`Extension` trait）；新版基于 CPUI（`kite-sdk` 0.2，Kite 插件 ABI v1，`Plugin` trait）。
+旧版扩展基于 GPUI（`kite-sdk` 0.1，`Extension` trait）；新版基于 CPUI（`kite-sdk` 0.3，Kite 插件 ABI v1，`Plugin` trait）。
 
-| 旧版（GPUI，`kite-sdk` 0.1） | 新版（CPUI，`kite-sdk` 0.2 / ABI v1） | 说明 |
+| 旧版（GPUI，`kite-sdk` 0.1） | 新版（CPUI，`kite-sdk` 0.3 / ABI v1） | 说明 |
 | --- | --- | --- |
 | `kite_extension_entry_v1`（以及可选的 `kite_extension_input_v1` / `kite_extension_mouse_v1` / `kite_extension_caret_v1`） | `kite_plugin_abi_version` / `kite_plugin_cpui_version` / `kite_plugin_manifest` / `kite_plugin_create` / `kite_plugin_render` / `kite_plugin_destroy` | 旧版是单一入口返回 `ExtensionDescriptor`；新版是一组固定的 `kite_plugin_*` C 符号，由 `export_plugin!` 自动生成，宿主只识别这组 `kite_plugin_*` 导出符号。 |
-| `ExtensionDescriptor` | `PluginManifest` | 元数据：`id` / `name` / `keyword` / `description` / `version`；旧版的 `author`、`icon`、`accent`、`commands` 等字段取消。 |
+| `ExtensionDescriptor` | `PluginManifest` + `PluginMetadata` | `PluginManifest`：`id` / `name` / `keyword` / `description` / `version`；旧版的 `author` / `icon` / `accent` 在 SDK 0.3 以 `PluginMetadata`（`AUTHOR` / `ICON` / `ACCENT` / `HOMEPAGE`）恢复；`commands` / 多命令仍取消。 |
 | `KiteStr` | `FfiStr` | 都是 `(ptr, len)` UTF-8 借用串；`from_static` 用法相同，读取改用 `unsafe { ffi_str.to_string() }`。 |
 | `HostHandle` / `HostCtx` | `HostApi` / `PluginCtx` | `HostApi` 是 `#[repr(C)]` 回调表（`Copy`）；`PluginCtx` 是每帧传给 `ui` 的安全封装（`query` / `copy_text` / `open_url` / `notify` / `set_query` / `close` / `hide` / `host`）。 |
 | `Extension::new(cx: &mut Context<Self>, host: &ExtensionHost)` | `Plugin::new(host: &HostApi)` | 不再需要 GPUI 实体与 `Context`；插件就是一个普通 `Self` 状态值。 |
@@ -323,7 +346,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 ### 结论
 
-> **旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行。** 新宿主只加载导出 `kite_plugin_*` 的 ABI v1 DLL；只导出 `kite_extension_entry_v1` 的旧 DLL 会得到明确的「旧版 GPUI 协议不兼容」错误（见 [`examples/legacy-extension/`](../../examples/legacy-extension/) 测试替身）。即使忽略符号差异，旧扩展的 GPUI 视图代码也无法在新宿主的 CPUI 渲染管线中绘制。**所有旧扩展都必须基于 `kite-sdk` 0.2 重写为 `Plugin` 并重新编译。**
+> **旧版 GPUI 扩展 DLL 无法在新版 CPUI 宿主中运行。** 新宿主只加载导出 `kite_plugin_*` 的 ABI v1 DLL；只导出 `kite_extension_entry_v1` 的旧 DLL 会得到明确的「旧版 GPUI 协议不兼容」错误（见 [`examples/legacy-extension/`](../../examples/legacy-extension/) 测试替身）。即使忽略符号差异，旧扩展的 GPUI 视图代码也无法在新宿主的 CPUI 渲染管线中绘制。**所有旧扩展都必须基于 `kite-sdk` 0.3 重写为 `Plugin` 并重新编译。**
 
 ### 迁移步骤
 
@@ -358,7 +381,7 @@ cargo build --release --manifest-path examples/legacy-extension/Cargo.toml
 
 | 文件 | 说明 |
 | --- | --- |
-| [`crates/kite-sdk/src/lib.rs`](src/lib.rs) | SDK 实现：`ABI_VERSION`、`CPUI_VERSION`、`FfiStr`、`HostApi`、`PluginCtx`、`PluginManifest`、`Plugin`、`__private`、`export_plugin!` |
-| [`crates/kite-sdk/Cargo.toml`](Cargo.toml) | 包定义：`kite-sdk` 0.2.0，依赖 `cpui = "=0.4.2"` |
+| [`crates/kite-sdk/src/lib.rs`](src/lib.rs) | SDK 实现：`ABI_VERSION`、`CPUI_VERSION`、`FfiStr`、`HostApi`、`PluginCtx`、`PluginManifest`、`PluginMetadata`、`Plugin`、`__private`、`export_plugin!` |
+| [`crates/kite-sdk/Cargo.toml`](Cargo.toml) | 包定义：`kite-sdk` 0.3.0，依赖 `cpui = "=0.4.2"` |
 | [`examples/hello-plugin/`](../../examples/hello-plugin/) | 可构建的 CPUI 示例插件 |
 | [`examples/legacy-extension/`](../../examples/legacy-extension/) | 旧版 GPUI 协议 DLL 测试替身 |

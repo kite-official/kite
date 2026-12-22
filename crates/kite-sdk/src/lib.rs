@@ -50,6 +50,13 @@ use std::slice;
 use cpui::Ui;
 
 /// Version of the C ABI between Kite and plugin libraries.
+///
+/// ABI v1 is the required set of `kite_plugin_*` entry points (`abi_version`,
+/// `cpui_version`, `manifest`, `create`, `render`, `destroy`). Since kite-sdk
+/// 0.3 a plugin may additionally export [`PluginMetadata`] via
+/// `kite_plugin_metadata`; it is optional and does not change the ABI version,
+/// so plugins built with kite-sdk 0.2 keep loading (with empty/default
+/// author, icon, accent and homepage).
 pub const ABI_VERSION: u32 = 1;
 
 /// The CPUI release this SDK is built against. Must match the host.
@@ -224,6 +231,38 @@ impl PluginManifest {
     }
 }
 
+/// Optional presentation metadata exported as `kite_plugin_metadata`
+/// (kite-sdk 0.3+): author, settings-tile icon/accent and project homepage.
+///
+/// The launcher reads it when the symbol is present and uses it in
+/// 设置 → 扩展管理 (author line, icon tile, 「项目主页」 link). Plugins built
+/// with kite-sdk 0.2 (no such export) still load; the host falls back to empty
+/// author / generic plug icon / default accent / no homepage link.
+#[repr(C)]
+pub struct PluginMetadata {
+    pub abi_version: u32,
+    /// Accent colour for the extension tile: `0xRRGGBB`; `0` = host default.
+    pub accent: u32,
+    pub author: FfiStr,
+    /// CPUI icon name, e.g. `"Timer"` / `"Braces"` / `"Palette"` (see
+    /// [`cpui::IconName`]). Empty = host fallback (generic plug icon).
+    pub icon: FfiStr,
+    /// Project homepage URL (`https://…`); empty = no link.
+    pub homepage: FfiStr,
+}
+
+impl PluginMetadata {
+    pub const fn of<P: Plugin>() -> Self {
+        Self {
+            abi_version: ABI_VERSION,
+            accent: P::ACCENT,
+            author: FfiStr::from_static(P::AUTHOR),
+            icon: FfiStr::from_static(P::ICON),
+            homepage: FfiStr::from_static(P::HOMEPAGE),
+        }
+    }
+}
+
 /// A Kite extension.
 ///
 /// Kite calls [`Plugin::ui`] on every frame while the user's query starts with
@@ -241,6 +280,19 @@ pub trait Plugin: 'static {
     const DESCRIPTION: &'static str;
     /// Plugin version.
     const VERSION: &'static str = "0.1.0";
+    /// Author / publisher shown in 设置 → 扩展管理 (e.g. `"Kite"`).
+    /// Empty = the host falls back to the DLL file name.
+    const AUTHOR: &'static str = "";
+    /// CPUI icon name for the settings tile, e.g. `"Timer"`, `"Braces"`,
+    /// `"Palette"`. Use a variant name from [`cpui::IconName`] (case-insensitive;
+    /// `IconName::ALL` lists them). Empty = host fallback (generic plug icon).
+    const ICON: &'static str = "";
+    /// Accent colour for the settings icon tile and enable switch, `0xRRGGBB`
+    /// (e.g. `0x7C9CFF`). `0` = the host's accent colour.
+    const ACCENT: u32 = 0;
+    /// Project homepage / repository URL (`https://…`), shown as a link in
+    /// 设置 → 扩展管理. Empty = no link. Only http/https URLs are opened.
+    const HOMEPAGE: &'static str = "";
 
     /// Creates a fresh instance when the user opens the plugin (`KEYWORD` + space). It lives until
     /// the user leaves the plugin or the launcher hides, so idle plugins hold no resources.
@@ -317,6 +369,7 @@ pub mod __private {
 macro_rules! export_plugin {
     ($plugin:ty) => {
         static __KITE_PLUGIN_MANIFEST: $crate::PluginManifest = $crate::PluginManifest::of::<$plugin>();
+        static __KITE_PLUGIN_METADATA: $crate::PluginMetadata = $crate::PluginMetadata::of::<$plugin>();
 
         #[unsafe(no_mangle)]
         pub extern "C" fn kite_plugin_abi_version() -> u32 {
@@ -331,6 +384,13 @@ macro_rules! export_plugin {
         #[unsafe(no_mangle)]
         pub extern "C" fn kite_plugin_manifest() -> *const $crate::PluginManifest {
             &__KITE_PLUGIN_MANIFEST
+        }
+
+        /// Optional presentation metadata (kite-sdk 0.3+): author, icon,
+        /// accent colour and project homepage.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn kite_plugin_metadata() -> *const $crate::PluginMetadata {
+            &__KITE_PLUGIN_METADATA
         }
 
         #[unsafe(no_mangle)]
@@ -368,6 +428,26 @@ mod tests {
         const NAME: &'static str = "Dummy";
         const KEYWORD: &'static str = "dummy";
         const DESCRIPTION: &'static str = "test plugin";
+        const AUTHOR: &'static str = "Kite";
+        const ICON: &'static str = "Timer";
+        const ACCENT: u32 = 0x7C9CFF;
+        const HOMEPAGE: &'static str = "https://example.com/dummy";
+
+        fn new(_host: &HostApi) -> Self {
+            Self
+        }
+
+        fn ui(&mut self, _ui: &mut Ui<'_>, _ctx: &mut PluginCtx<'_>) {}
+    }
+
+    /// A plugin that uses only the original ABI-v1 constants (kite-sdk 0.2 style).
+    struct Minimal;
+
+    impl Plugin for Minimal {
+        const ID: &'static str = "minimal";
+        const NAME: &'static str = "Minimal";
+        const KEYWORD: &'static str = "minimal";
+        const DESCRIPTION: &'static str = "minimal plugin";
 
         fn new(_host: &HostApi) -> Self {
             Self
@@ -392,6 +472,30 @@ mod tests {
             assert_eq!(manifest.keyword.to_string(), "dummy");
             assert_eq!(manifest.description.to_string(), "test plugin");
             assert_eq!(manifest.version.to_string(), "0.1.0");
+        }
+    }
+
+    #[test]
+    fn metadata_reads_author_icon_accent_and_homepage() {
+        let metadata = PluginMetadata::of::<Dummy>();
+        assert_eq!(metadata.abi_version, ABI_VERSION);
+        assert_eq!(metadata.accent, 0x7C9CFF);
+        unsafe {
+            assert_eq!(metadata.author.to_string(), "Kite");
+            assert_eq!(metadata.icon.to_string(), "Timer");
+            assert_eq!(metadata.homepage.to_string(), "https://example.com/dummy");
+        }
+    }
+
+    #[test]
+    fn metadata_defaults_to_empty_for_minimal_plugins() {
+        let metadata = PluginMetadata::of::<Minimal>();
+        assert_eq!(metadata.abi_version, ABI_VERSION);
+        assert_eq!(metadata.accent, 0);
+        unsafe {
+            assert_eq!(metadata.author.to_string(), "");
+            assert_eq!(metadata.icon.to_string(), "");
+            assert_eq!(metadata.homepage.to_string(), "");
         }
     }
 

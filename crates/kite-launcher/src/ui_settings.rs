@@ -848,30 +848,71 @@ fn general_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
 // Old GPUI look for extension management / marketplace
 // ---------------------------------------------------------------------------
 
-/// Old GPUI manifests carried per-extension icon/accent metadata. CPUI plugin
-/// ABI v1 only has id / name / keyword / description / version, so map the
-/// known keyword set back to its GPUI-era icon tile; unknown extensions fall
-/// back to the generic plug tile.
-fn extension_look(plugin: &PluginInfo) -> (IconName, u32) {
-    match plugin.keyword.as_str() {
-        "hzero" => (IconName::Database, 0xFBBF24),
-        "json" => (IconName::Braces, 0xF59E0B),
-        "timer" => (IconName::Timer, 0x7C9CFF),
-        "mon" => (IconName::Monitor, 0x22D3EE),
-        "timestamp" => (IconName::Clock, 0x60A5FA),
-        "color" => (IconName::Palette, 0xF472B6),
-        _ => (IconName::Plug, 0x7C9CFF),
+/// Settings-tile icon declared by the plugin's `Plugin::ICON` metadata (the
+/// `kite_plugin_metadata` export of kite-sdk 0.3+). The SDK recommends a CPUI
+/// `IconName` variant name (`"Timer"`, `"Braces"`, `"Palette"`, …), matched
+/// case-insensitively; legacy `icons/<name>.svg` asset paths are accepted too.
+/// Unknown/empty values fall back to the generic plug icon.
+fn extension_icon(plugin: &PluginInfo) -> IconName {
+    let raw = plugin.icon.trim();
+    if raw.is_empty() {
+        return IconName::Plug;
+    }
+    if let Some(icon) = IconName::ALL
+        .iter()
+        .find(|icon| icon.name().eq_ignore_ascii_case(raw))
+    {
+        return *icon;
+    }
+    if raw.starts_with("icons/") || raw.ends_with(".svg") {
+        let mapped = crate::assets::icon(raw);
+        if mapped != IconName::Sparkle {
+            return mapped;
+        }
+    }
+    IconName::Plug
+}
+
+/// Tile/switch accent from the plugin metadata; `0` (older plugins) uses the
+/// host's accent colour.
+fn extension_accent(plugin: &PluginInfo) -> u32 {
+    if plugin.accent == 0 {
+        theme::ACCENT
+    } else {
+        plugin.accent
     }
 }
 
-/// Author in the old `vX · author · 用户安装` meta line. The ABI has no author
-/// field: known extensions keep their GPUI-era author, others show their DLL.
-fn extension_source_label(plugin: &PluginInfo) -> String {
-    match plugin.keyword.as_str() {
-        "hzero" => "xausky".to_string(),
-        "json" | "timer" | "mon" | "timestamp" | "color" => "Kite".to_string(),
-        _ => plugin.dll_name.clone(),
+/// Author line for the old `vX · author · 用户安装` meta text. Plugins built
+/// with kite-sdk 0.2/0.3 may leave `AUTHOR` empty: fall back to the DLL name.
+fn extension_author(plugin: &PluginInfo) -> &str {
+    let author = plugin.author.trim();
+    if author.is_empty() {
+        plugin.dll_name.as_str()
+    } else {
+        author
     }
+}
+
+/// Project homepage from the plugin metadata; only http(s) URLs become links.
+fn extension_homepage(plugin: &PluginInfo) -> Option<&str> {
+    let url = plugin.homepage.trim();
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+fn installed_matches(plugin: &PluginInfo, needle: &str) -> bool {
+    needle.is_empty()
+        || plugin.name.to_lowercase().contains(needle)
+        || plugin.keyword.contains(needle)
+        || plugin.id.to_lowercase().contains(needle)
+        || plugin.description.to_lowercase().contains(needle)
+        || plugin.dll_name.to_lowercase().contains(needle)
+        || plugin.author.to_lowercase().contains(needle)
+        || plugin.homepage.to_lowercase().contains(needle)
 }
 
 /// Old 34 px tinted extension icon tile (8 px radius, 17 px glyph).
@@ -964,14 +1005,7 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let infos: Vec<PluginInfo> = app
         .plugins
         .plugins()
-        .filter(|p| {
-            needle.is_empty()
-                || p.name.to_lowercase().contains(&needle)
-                || p.keyword.contains(&needle)
-                || p.id.to_lowercase().contains(&needle)
-                || p.description.to_lowercase().contains(&needle)
-                || p.dll_name.to_lowercase().contains(&needle)
-        })
+        .filter(|p| installed_matches(p, &needle))
         .cloned()
         .collect();
     let matched = infos.len();
@@ -1011,11 +1045,13 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     let mut toggle: Option<String> = None;
     let mut uninstall: Option<String> = None;
     let mut update_repo: Option<String> = None;
+    let mut open_homepage: Option<String> = None;
     let mut restart = false;
 
     for plugin in &infos {
         let t = ui.theme();
-        let (icon, accent) = extension_look(plugin);
+        let icon = extension_icon(plugin);
+        let accent = extension_accent(plugin);
         let accent_color = Color::hex(accent);
         let source_repo = app.source_repo_for_file(&plugin.dll_name);
         let latest_version = source_repo
@@ -1028,7 +1064,8 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         let busy_update = source_repo
             .as_deref()
             .is_some_and(|repo| app.market.busy_repo.as_deref() == Some(repo));
-        let source_label = extension_source_label(plugin);
+        let source_label = extension_author(plugin);
+        let homepage = extension_homepage(plugin);
         let meta_text = if plugin.user_installed {
             format!("v{} · {source_label} · 用户安装", plugin.version)
         } else {
@@ -1064,6 +1101,32 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                         .text_size(10.5)
                         .text_color(theme::dim(&t));
                     keycap(ui, &plugin.keyword);
+                    // Project homepage link from the SDK metadata (http/https
+                    // only). Subtle icon chip with a tooltip showing the URL.
+                    if let Some(homepage) = homepage {
+                        let hover_t = t;
+                        let (_, link) = ui
+                            .container(
+                                Style::row()
+                                    .size(20.0, 20.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(5.0),
+                            )
+                            .hover(move |s| s.bg(theme::overlay(&hover_t, 0x14)))
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::ExternalLink)
+                                    .size(12.0)
+                                    .text_color(theme::dim(&t));
+                            });
+                        ui.tooltip(&link, format!("项目主页：{homepage}"));
+                        if link.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if link.clicked() {
+                            open_homepage = Some(homepage.to_string());
+                        }
+                    }
                 });
                 ui.text(&description)
                     .text_size(11.5)
@@ -1170,6 +1233,13 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     }
     if let Some(repo) = update_repo {
         app.install_repo(repo);
+    }
+    if let Some(url) = open_homepage {
+        if let Err(error) =
+            kite_core::launch::execute(&kite_core::search::Action::OpenUri(url))
+        {
+            app.notice = Some(format!("无法打开项目主页：{error}"));
+        }
     }
     if restart {
         match crate::relaunch() {
@@ -1917,37 +1987,77 @@ mod tests {
             version: "1.0.0".into(),
             dll_name: dll_name.to_string(),
             path: PathBuf::from(dll_name),
+            author: String::new(),
+            icon: String::new(),
+            accent: 0,
+            homepage: String::new(),
             enabled: true,
             user_installed: true,
         }
     }
 
-    #[test]
-    fn extension_looks_restore_gpui_metadata() {
-        for (keyword, icon, accent) in [
-            ("hzero", "Database", 0xFBBF24),
-            ("json", "Braces", 0xF59E0B),
-            ("timer", "Timer", 0x7C9CFF),
-            ("mon", "Monitor", 0x22D3EE),
-            ("timestamp", "Clock", 0x60A5FA),
-            ("color", "Palette", 0xF472B6),
-        ] {
-            let (name, color) = extension_look(&plugin(keyword, "kite_ext_x.dll"));
-            assert_eq!(name.name(), icon, "icon for {keyword}");
-            assert_eq!(color, accent, "accent for {keyword}");
-        }
-        let (fallback, color) = extension_look(&plugin("custom", "mine.dll"));
-        assert_eq!(fallback.name(), "Plug");
-        assert_eq!(color, 0x7C9CFF);
+    fn with_metadata(
+        keyword: &str,
+        author: &str,
+        icon: &str,
+        accent: u32,
+        homepage: &str,
+    ) -> PluginInfo {
+        let mut info = plugin(keyword, "kite_ext_x.dll");
+        info.author = author.to_string();
+        info.icon = icon.to_string();
+        info.accent = accent;
+        info.homepage = homepage.to_string();
+        info
     }
 
     #[test]
-    fn extension_sources_restore_gpui_authors() {
-        assert_eq!(extension_source_label(&plugin("hzero", "kite_ext_hzero_crypto.dll")), "xausky");
-        for keyword in ["json", "timer", "mon", "timestamp", "color"] {
-            assert_eq!(extension_source_label(&plugin(keyword, "x.dll")), "Kite");
-        }
-        assert_eq!(extension_source_label(&plugin("custom", "mine.dll")), "mine.dll");
+    fn extension_metadata_drives_icon_accent_author_and_homepage() {
+        // CPUI IconName names (case-insensitive), legacy asset paths, and the
+        // generic fallbacks for plugins without metadata.
+        assert_eq!(extension_icon(&with_metadata("a", "", "Timer", 0, "")).name(), "Timer");
+        assert_eq!(extension_icon(&with_metadata("a", "", "timer", 0, "")).name(), "Timer");
+        assert_eq!(extension_icon(&with_metadata("a", "", "Braces", 0, "")).name(), "Braces");
+        assert_eq!(extension_icon(&with_metadata("a", "", "icons/palette.svg", 0, "")).name(), "Palette");
+        assert_eq!(extension_icon(&with_metadata("a", "", "clock.svg", 0, "")).name(), "Clock");
+        assert_eq!(extension_icon(&plugin("custom", "mine.dll")).name(), "Plug");
+        assert_eq!(extension_icon(&with_metadata("a", "", "NoSuchIcon", 0, "")).name(), "Plug");
+        assert_eq!(extension_icon(&with_metadata("a", "", "icons/unknown.svg", 0, "")).name(), "Plug");
+
+        assert_eq!(extension_accent(&plugin("custom", "mine.dll")), theme::ACCENT);
+        assert_eq!(extension_accent(&with_metadata("a", "", "", 0x22D3EE, "")), 0x22D3EE);
+
+        assert_eq!(extension_author(&with_metadata("a", " Kite ", "", 0, "")), "Kite");
+        assert_eq!(extension_author(&plugin("custom", "mine.dll")), "mine.dll");
+
+        assert_eq!(
+            extension_homepage(&with_metadata("a", "", "", 0, "https://github.com/kite-official/kite-ext-x")),
+            Some("https://github.com/kite-official/kite-ext-x")
+        );
+        assert_eq!(extension_homepage(&with_metadata("a", "", "", 0, "http://example.com")), Some("http://example.com"));
+        assert_eq!(extension_homepage(&with_metadata("a", "", "", 0, "javascript:alert(1)")), None);
+        assert_eq!(extension_homepage(&with_metadata("a", "", "", 0, "file:///C:/x")), None);
+        assert_eq!(extension_homepage(&plugin("custom", "mine.dll")), None);
+    }
+
+    #[test]
+    fn installed_search_matches_metadata_author_and_homepage() {
+        let hosts = with_metadata(
+            "hosts",
+            "Kite",
+            "FileConfig",
+            0x34D399,
+            "https://github.com/kite-official/kite-ext-hosts",
+        );
+        assert!(installed_matches(&hosts, "kite"));
+        assert!(installed_matches(&hosts, "github.com/kite-official"));
+        assert!(installed_matches(&hosts, "kite_ext_x.dll"));
+        let hzero = with_metadata("hzero", "xausky", "Database", 0xFBBF24, "");
+        assert!(installed_matches(&hzero, "xausky"));
+        // Without metadata the DLL name is the visible author/fallback.
+        let old = plugin("legacy", "legacy_old.dll");
+        assert_eq!(extension_author(&old), "legacy_old.dll");
+        assert!(installed_matches(&old, "legacy_old.dll"));
     }
 
     #[test]

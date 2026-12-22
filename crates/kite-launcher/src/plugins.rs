@@ -18,12 +18,14 @@ use std::sync::{Arc, Mutex};
 
 use cpui::Ui;
 use kite_core::{Action, Category, SearchItem};
-use kite_sdk::{ABI_VERSION, CPUI_VERSION, FfiStr, HostApi, PluginManifest};
+use kite_sdk::{ABI_VERSION, CPUI_VERSION, FfiStr, HostApi, PluginManifest, PluginMetadata};
 use libloading::Library;
 
 type AbiVersionFn = extern "C" fn() -> u32;
 type CpuiVersionFn = extern "C" fn() -> FfiStr;
 type ManifestFn = extern "C" fn() -> *const PluginManifest;
+/// Optional kite-sdk 0.3 export; older ABI v1 plugins don't have it.
+type MetadataFn = extern "C" fn() -> *const PluginMetadata;
 type CreateFn = extern "C" fn(*const HostApi) -> *mut c_void;
 type RenderFn = extern "C" fn(*mut c_void, *mut c_void, *const u8, usize) -> u32;
 type DestroyFn = extern "C" fn(*mut c_void);
@@ -143,6 +145,15 @@ pub struct PluginInfo {
     pub version: String,
     pub dll_name: String,
     pub path: PathBuf,
+    /// Optional metadata from the `kite_plugin_metadata` export (kite-sdk 0.3):
+    /// author / settings-tile icon (CPUI IconName name) / accent colour
+    /// (0xRRGGBB, 0 = host default) / project homepage URL. Plugins built with
+    /// kite-sdk 0.2 don't export it, so these stay empty / 0 and the settings
+    /// UI falls back to a generic plug tile and the DLL name.
+    pub author: String,
+    pub icon: String,
+    pub accent: u32,
+    pub homepage: String,
     /// False when the user disabled the plugin in settings; disabled plugins
     /// keep their metadata for the settings list but stay out of the search
     /// index and cannot be activated.
@@ -268,6 +279,24 @@ impl PluginHost {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // Optional kite-sdk 0.3 metadata export (author / icon / accent /
+            // homepage). Plugins built with kite-sdk 0.2 only export the old
+            // manifest, so absence is normal and leaves the defaults below.
+            let metadata = lib
+                .get::<MetadataFn>(b"kite_plugin_metadata\0")
+                .ok()
+                .map(|metadata_fn| metadata_fn())
+                .and_then(|ptr| ptr.as_ref())
+                .filter(|meta| meta.abi_version == ABI_VERSION);
+            let (author, icon, accent, homepage) = match metadata {
+                Some(meta) => (
+                    meta.author.to_string().trim().to_string(),
+                    meta.icon.to_string().trim().to_string(),
+                    meta.accent,
+                    meta.homepage.to_string().trim().to_string(),
+                ),
+                None => (String::new(), String::new(), 0, String::new()),
+            };
             let info = PluginInfo {
                 id: manifest.id.to_string(),
                 name: manifest.name.to_string(),
@@ -276,6 +305,10 @@ impl PluginHost {
                 version: manifest.version.to_string(),
                 dll_name,
                 path: path.to_path_buf(),
+                author,
+                icon,
+                accent,
+                homepage,
                 enabled: true,
                 user_installed: false,
             };

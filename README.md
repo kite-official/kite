@@ -25,10 +25,11 @@ Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写�
 - **多语言匹配**：中文、英文、全拼、拼音首字母（如 `xianshi` / `xs` → 显示，`jsq` → 计算器），以及使用频率排序。
 - **内置计算器**：直接输入算式（`12*(3+4)+2`），结果实时显示，回车即复制到剪贴板。
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换（也可点击搜索框下方的分类标签）；空查询网格同样按分类过滤。
-- **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。在搜索框输入 `关键字`（或 `关键字 参数`）并按 Enter / 点击扩展搜索结果时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 点扩展标签上的 × / 隐藏面板时调用 `destroy`。与旧版 Kite 一致：输入过程中不会自动跳转；进入插件后顶部只显示扩展标签头，**不再有宿主的搜索参数输入行**，键盘与鼠标输入直接交给扩展自己的控件（例如 JSON 代码编辑器、编码小助手的工具输入框）。插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
+- **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.3`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。SDK 0.3 新增扩展元数据接口：`Plugin` 的 `AUTHOR`（作者）、`ICON`（设置页图标，CPUI `IconName` 名）、`ACCENT`（强调色）与 `HOMEPAGE`（项目主页 URL），由可选导出 `kite_plugin_metadata` 提供给宿主；设置 → 扩展管理据此显示作者、着色图标与项目主页链接（不再在宿主里按关键字硬编码）。旧版 `kite-sdk 0.2` 插件没有该导出仍可加载，作者回退为 DLL 名、图标回退为通用插头图标、不显示主页链接。在搜索框输入 `关键字`（或 `关键字 参数`）并按 Enter / 点击扩展搜索结果时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 点扩展标签上的 × / 隐藏面板时调用 `destroy`。与旧版 Kite 一致：输入过程中不会自动跳转；进入插件后顶部只显示扩展标签头，**不再有宿主的搜索参数输入行**，键盘与鼠标输入直接交给扩展自己的控件（例如 JSON 代码编辑器、编码小助手的工具输入框）。插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
 - **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；标题栏下面直接是扩展自己的界面（**与旧版一致，没有额外的宿主搜索框**），键盘/IME/鼠标直接交给插件控件（JSON 编辑器在分离窗口同样自动获得焦点）；分离时已输入的参数（如 `timestamp md5 hello`）会保留并传给 `ctx.query()`。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。**扩展管理与扩展商店的页面按旧 GPUI 版设计复刻**：780×684 设置窗口、34 px 搜索框、页头摘要 + 「复制开发提示词」、旧式扩展开关/卸载行与版本徽标、商店行「已安装 / 可重新安装」、空态开发提示词卡片、底部「加载更多 / 已加载全部结果」，以及距底 180 px 自动加载下一页。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
-- **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.2` / CPUI 0.4.2 立即模式，并按旧版截图回归了原本的布局、功能与样式**；各仓库已推送 `main` 并发布 v0.2.x Release：kite-ext-json **v0.2.2**、kite-ext-color **v0.2.2**，kite-ext-monitor / kite-ext-codehelper / kite-ext-focus **v0.2.1**，kite-ext-hzero-crypto **v0.2.0**。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，扩展更新为上述新 ABI 版本后即可在商店安装）：
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。**扩展管理与扩展商店的页面按旧 GPUI 版设计复刻**：780×684 设置窗口、34 px 搜索框、页头摘要 + 「复制开发提示词」、旧式扩展开关/卸载行与版本徽标、商店行「已安装 / 可重新安装」、空态开发提示词卡片、底部「加载更多 / 已加载全部结果」，以及距底 180 px 自动加载下一页；扩展管理行的作者、着色图标与「项目主页」链接来自 SDK 0.3 的 `PluginMetadata`（旧插件回退为 DLL 名 / 通用图标 / 无链接）。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
+- **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.3` / CPUI 0.4.2 立即模式，并按旧版截图回归了原本的布局、功能与样式**；各仓库带 SDK 0.3 元数据：kite-ext-json **v0.2.3**、kite-ext-color **v0.2.3**，kite-ext-monitor / kite-ext-codehelper / kite-ext-focus **v0.2.2**，kite-ext-hosts **v0.1.2**，kite-ext-hzero-crypto **v0.2.1**（本地扩展）。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，扩展更新为上述新 ABI 版本后即可在商店安装）：
+  - [kite-ext-hosts](https://github.com/kite-official/kite-ext-hosts) — 主关键字 `hosts` Hosts 切换（公共配置 + 多套 hosts 方案、合并预览、带 UAC 授权与摘要校验的系统 hosts 写入；作者 Kite，设置页图标 `FileConfig`）；
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 主关键字 `timer` 番茄钟（旧版外观：胶囊阶段 chip、206px 进度环 + 圆头弧、50px 倒计时、渐变主按钮、重置/下一阶段、复制进度、完成提示音）；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 主关键字 `mon` 系统监控（旧版仪表盘布局：面板内标题行 + 右上「暂停/复制报告」、四张带色点与底部强调线的指标卡、占满剩余高度的 Top 进程面板；`request_repaint_after` 1s 刷新）；
   - [kite-ext-json](https://github.com/kite-official/kite-ext-json) — 主关键字 `json` JSON 编辑器（**恢复旧版自绘代码编辑器**：语法着色 Key `#9CDCFE` / String `#CE9178` / Number `#B5CEA8` / true·false·null `#569CD6`、行号栏 + 折叠箭头/折叠展开、当前行高亮、光标/选区/鼠标定位与拖选、键盘与中文 IME、Ctrl+A/C/V/X/Z/Y 撤销重做；底部 `this` + JS 过滤输入框 + 8 个图标工具按钮（格式化 `{}`、去注释、折叠全部、展开全部、压缩复制、转义复制、转 XML、转 TypeScript）、右下角 toast；用 CPUI `canvas` + `ime()` + `key_pressed_on` 自绘实现，不再用 plain textarea）；
@@ -134,8 +135,9 @@ crates/
     src/market.rs      GitHub topic:kite-ext 商店客户端 & 安装器（WinHTTP）
     src/update.rs      自更新检查 / 下载 / 运行安装程序
     src/bin/kite-preview.rs  离屏预览工具（CPUI Offscreen → BMP）
-  kite-sdk/         扩展 SDK 0.2.0（Kite 插件 ABI v1）：Plugin trait / export_plugin! /
-                    HostApi / PluginCtx / FfiStr / PluginManifest / catch_unwind
+  kite-sdk/         扩展 SDK 0.3.0（Kite 插件 ABI v1）：Plugin trait / export_plugin! /
+                    HostApi / PluginCtx / FfiStr / PluginManifest / PluginMetadata /
+                    catch_unwind
 examples/
   hello-plugin/     新 ABI 最小示例（hello 关键字，按钮/复制/打开链接/关闭/panic 演示）
   legacy-extension/ 旧 GPUI 协议测试夹具（仅导出 kite_extension_entry_v1）
@@ -253,7 +255,7 @@ export_plugin!(Hello);
 
 ## 已知限制与待真机确认
 
-- **旧 GPUI 扩展不兼容**：必须用 `kite-sdk 0.2` 按 ABI v1 重写并重新发布，宿主会明确提示。6 个扩展已在各自仓库完成迁移、重做旧版布局并发布 v0.2.x Release（`kite_plugin_*` 符号）；本机在备份旧 DLL 后安装了新版本。
+- **旧 GPUI 扩展不兼容**：必须用 `kite-sdk 0.3` 按 ABI v1 重写并重新发布，宿主会明确提示。6 个官方扩展 + HZERO 本地扩展已在各自仓库完成迁移、重做旧版布局并更新到带元数据的 SDK 0.3 版本（`kite_plugin_*` 符号 + 可选 `kite_plugin_metadata`）；本机在备份旧 DLL 后安装了新版本。用旧 `kite-sdk 0.2` 编译的 ABI v1 插件仍可加载，但扩展管理页没有作者/图标/主页元数据，会回退为 DLL 名 + 通用图标（要显示自定义元数据需用 SDK 0.3 重新编译）。
 - **ABI v1 单关键字限制**：每个扩展 DLL 只暴露一个 `KEYWORD`；旧扩展的多关键字/别名不再直接触发搜索项（详见各扩展 README 与 `docs/migration-decisions.md` D20/D21）。JSON 编辑器已恢复旧版自绘编辑器（语法着色、行号、折叠、选区/光标、底部筛选 + 图标工具栏）；与旧版的差异仅为：无横向滚动、拖选不自动滚动、无双击/三击选词、Ctrl+←/→ 按单字符移动、过滤框长文本截断显示、画布不暴露无障碍文本；URL 参数功能折叠为 `json url ...`。其余扩展已按旧截图回归布局与样式（monitor 面板填满剩余高度、hzero 恢复紧凑表单、codehelper/focus/color 对齐旧版配色与控件）。
 - **同时只有一个活跃插件实例**：`Ctrl+D` 分离后由分离窗口继续渲染同一实例；此时用热键唤回主面板会关闭分离窗口并销毁实例（旧版 GPUI 可同时保留两个独立视图）。
 - **拖拽排序**：CPUI 无内置拖放持有 API，收藏拖动由自绘指针状态机实现，并保留右键「收藏上移 / 收藏下移」降级；真机手感与触控/高 DPI 指针捕获待确认。首页网格的无限滚动已按旧版恢复（`ui.scroll_metrics` 检测距底部 ≤ 140 px 自动加载下一页，`ui.scroll_into_view` 让键盘选中项跟随滚动；`home_autoload_mark` 避免陈旧滚动指标在同一位置连跳多页），并有离屏回归测试 `tests/home_scroll.rs` 验证键盘滚动与滚轮触底加载。
@@ -265,7 +267,7 @@ export_plugin!(Hello);
 ## 迁移文档
 
 - [`docs/migration-map.md`](docs/migration-map.md)：迁移前基线（测试数量/耗时）、旧 `Launcher` 66 个状态字段与 21 个界面区块清单（含行号）、每文件 GPUI/Win32 依赖点、目标模块映射、§8 功能对齐清单。
-- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D29）、取舍与回退方案、待真机确认项。
+- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D30）、取舍与回退方案、待真机确认项。
 - [`docs/verification.md`](docs/verification.md)：基线 / 最终测试数量与耗时、依赖树检查、预览命令与截图矩阵、私有桌面冒烟输出（5/5 PASSED）、示例扩展 ABI 探针结果。
 
 ## 许可

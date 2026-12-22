@@ -21,6 +21,10 @@ impl Plugin for HelloPlugin {
     const KEYWORD: &'static str = "hello";
     const DESCRIPTION: &'static str = "Kite CPUI 示例扩展";
     const VERSION: &'static str = "0.1.0";
+    const AUTHOR: &'static str = "Kite";
+    const ICON: &'static str = "Sparkle";
+    const ACCENT: u32 = 0x7C9CFF;
+    const HOMEPAGE: &'static str = "https://kite-official.github.io/";
 
     fn new(_host: &HostApi) -> Self {
         Self { clicks: 0 }

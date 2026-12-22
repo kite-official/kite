@@ -199,12 +199,21 @@ PASSED
 ### 2.16 v0.4.6：扩展管理 / 扩展商店复刻 GPUI 设计（D28）
 
 - 设置窗口恢复 780×684；`ui_settings.rs` 中扩展管理/商店按 920c8d4 的 GPUI `render_settings_installed` / `render_settings_market` / `render_extension_row` / `settings_search_box` 重写（34 px 搜索框、旧页头/行/开关/版本徽标/更新到/重启生效/卸载、空态/错误/加载更多/已加载全部结果、复制开发提示词、商店距底 180 px 自动翻页；`settings_scroll_top` 生效）。
-- 新增离屏测试 `crates/kite-launcher/tests/settings_tabs.rs`（3 个，全部通过）：扩展管理搜索输入→无匹配→清空 ×；商店 tab 切换（预载不触发网络）、页头/空态复制提示词、loading/error 卡片；短列表不自动加载。`ui_settings::tests` +3（icon/accent/author 映射、`market_should_autoload` 阈值与 guards）。`cargo test --workspace` 全绿；release 0 warning。
+- 新增离屏测试 `crates/kite-launcher/tests/settings_tabs.rs`（3 个，全部通过）：扩展管理搜索输入→无匹配→清空 ×；商店 tab 切换（预载不触发网络）、页头/空态复制提示词、loading/error 卡片；短列表不自动加载。`ui_settings::tests`（`market_should_autoload` 阈值与 guards；metadata 映射/回退/搜索见 2.18）。`cargo test --workspace` 全绿；release 0 warning。
 - 离屏截图（`kite-preview`；真实扩展目录 + `--demo-market` / `--demo-market-empty`）更新 `docs/screenshots/settings-general.png`、`settings-general-light.png`、`settings-installed.png`、`settings-market.png`，均 780×684；对照旧 `old-shots/gpui-site/store.png`、`store-empty.png`：页头/搜索框/5 行仓库/版本徽标/★/已安装+重新安装/已加载全部结果/空态 callout 布局一致；安装版 6 行旧式图标+开关+卸载。
 - 用户标注图调整（v0.4.6 内）：keyword keycap 移到标题/元信息同行末尾；列 gap 4→3、行 py 10→9；离屏复测 `settings-installed-v046b` 6 项全部一屏显示、无滚动条；其余 tabs 截图与测试不受影响。
 - 工具：`KITE_TEST_SETTINGS_TAB=installed|market`；`kite-preview --demo-market`/`--demo-market-empty`。
-- 未覆盖：ABI v1 缺少 author/icon/accent/多命令，已知官方扩展按旧值映射、未知扩展回退 DLL 名 + Plug 图标（需扩 ABI 才能完全还原任意扩展）；真实桌面点击/复制/开关/卸载/安装等交互由用户在主屏幕确认（自动验证仅覆盖离屏点击与状态渲染）。
+- 未覆盖：多命令仍不在 ABI v1；旧 `kite-sdk 0.2` 插件回退 DLL 名 + Plug 图标（SDK 0.3 元数据见 2.18）；真实桌面点击/复制/开关/卸载/安装等交互由用户在主屏幕确认（自动验证仅覆盖离屏点击与状态渲染）。
 - 版本：`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
+
+### 2.18 v0.4.6：SDK 0.3 扩展元数据（D30）
+
+- `kite-sdk` 0.2.0 → 0.3.0（ABI 仍 v1）：`Plugin` 新增默认常量 `AUTHOR` / `ICON` / `ACCENT` / `HOMEPAGE`；新增 `PluginMetadata` 与可选导出 `kite_plugin_metadata`（`abi_version`, `accent`, `author`, `icon`, `homepage`）；`export_plugin!` 同时导出原 6 个必选符号。旧 SDK 0.2 DLL 无该导出仍加载、回退空元数据。
+- 宿主：`PluginInfo` 新增 author/icon/accent/homepage，`load_one` 读取可选 metadata；`ui_settings.rs` 删除 keyword→icon/accent/author 硬编码映射，改为 `extension_icon`（CPUI `IconName` 名/旧 icons 路径/Plug 回退）、`extension_accent`、`extension_author`（空→DLL 名）、`extension_homepage`（仅 http/https）；行内显示元数据来源的作者/着色图标/开关色，标题行新增「项目主页」ExternalLink 图标（tooltip + 默认浏览器打开，失败 notice）；搜索也匹配 author/homepage。
+- 7 个扩展仓库补元数据并 bump + 重编 + 安装：focus 0.2.2（Timer/0x7C9CFF/Kite）、monitor 0.2.2（Monitor/0x22D3EE/Kite）、json 0.2.3（Braces/0xF59E0B/Kite）、codehelper 0.2.2（Clock/0x60A5FA/Kite）、color 0.2.3（Palette/0xF472B6/Kite）、hosts 0.1.2（FileConfig/0x34D399/Kite）、hzero 0.2.1（Database/0xFBBF24/xausky，无主页）。DLL 均含 `kite_plugin_metadata` 符号；旧 DLL 备份 `extensions-backup-v0.2.x-20261222`。
+- 离屏重绘 `settings-installed.png`：7 行全部一屏显示（Hosts 切换 v0.1.2 · Kite [hosts] ↗、HZERO v0.2.1 · xausky [hzero]、JSON 编辑器 v0.2.3 · Kite [json] ↗…）；`settings-general*.png`、`settings-market.png`（扩展管理计数 7）同步刷新。SDK 单测 6（含 metadata overrides/defaults）；launcher 单测 30+1 ignored（含 `extension_metadata_drives_icon_accent_author_and_homepage`、`installed_search_matches_metadata_author_and_homepage`）；`cargo test --workspace` 全绿、release 0 warning；`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
+- 文档：根 README、`crates/kite-sdk/README.md`、官网 `GUIDE.md`（SDK 0.3 表/`PluginMetadata` 字段/示例/兼容说明）、各扩展 README/workflow 同步。
+- 未覆盖：真实点击项目主页链接打开浏览器未自动验证（沿用 v0.4.5 的 ShellExecuteEx OpenUri 路径；只允许 http/https）；SDK 0.2 旧插件（第三方）不会显示自定义 metadata（回退）；多命令仍不支持。
 
 ### 2.17 v0.4.6：主窗消息 toast 自动消失（D29）
 
