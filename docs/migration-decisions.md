@@ -34,6 +34,7 @@
 | D25 | **v0.4.3：启动期间保持当前搜索结果（不再闪回主页）；鼠标悬停时方向键仍可移动焦点** | 见下方 D25（启动中失焦/隐藏/重新呼出/Esc/× 都保留 query+results，失败在原结果上提示；hover 只在鼠标移动时同步） | 启动中 Backspace/输入清空 query 仍会让界面回到主页（用户主动编辑） |
 | D26 | **v0.4.4：主页滚到底部/翻页时，静止鼠标不再重置键盘选中位置** | 见下方 D26（hover 同步改为按指针位置是否变化，而非 hovered 索引是否变化；`hover_pointer` 替代 `hover_sync`） | 指针移动仍会选中其下项目；`recompute()` 后首次 hover 仍可选中 |
 | D27 | **v0.4.5：启动后端从「每次 PowerShell Start-Process」改为直接 `ShellExecuteExW`** | 见下方 D27（`shell_execute` + `quote_windows_arg` + `shell_error_text`；`kite-core` 增加 `windows-sys`；无 `.lnk`/PE 解析） | 移除 `SEE_MASK_NOASYNC` 以免等待应用启动；DDE 型关联错误可能异步；UAC 仍待人工确认 |
+| D28 | **v0.4.6：扩展管理 / 扩展商店按旧 GPUI 设计复刻（用户反馈差距过大）** | 见下方 D28（780×684；旧搜索框/页头/行/开关/版本徽标/空态/加载更多/复制开发提示词；自动翻页；`KITE_TEST_SETTINGS_TAB` 与 `kite-preview --demo-market` 测试钩子） | ABI v1 无 author/icon/accent/多命令：已知官方扩展按旧值映射，未知扩展回退 DLL 名 + Plug 图标 |
 
 ---
 
@@ -166,7 +167,7 @@
 - 宿主 `plugins.rs` 只查找并校验 `kite_plugin_*` 符号，错误文案（如「缺少 kite_plugin_cpui_version 导出」「不是有效的 Kite 扩展（缺少 kite_plugin_abi_version 入口符号）」）同步；旧 GPUI 协议识别逻辑（仅导出 `kite_extension_entry_v1`）保持不变，仍给出「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。
 - 清理范围：全部源码、SDK 文档、README、`docs/migration-*.md`、示例扩展（hello/legacy）、`scripts/isolated_run_test.py`；提交 `34242d0`（重命名）+ `e87c7e6`（措辞整理）。验证全仓库对旧项目名的检索无任何输出。
 - **兼容性**：迁移过程中从未发布过使用旧中间符号的 DLL；本轮 6 个扩展仓库已按 `kite_plugin_*` 重新构建（v0.2.0）。若有按中间 SDK 编译的 DLL，其导出符号不匹配，宿主会把它视为无关 DLL 静默跳过（不属于旧 GPUI 协议，不会报升级提示）。
-- 设置页扩展管理提示文案改为「扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上」。
+- 设置页扩展管理提示文案改为「扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上」。（v0.4.6 按旧 GPUI 设计复刻时已移除该提示行，见 D28。）
 
 ## D20. 官方 / 本地扩展迁移到新 SDK（6 个仓库）
 
@@ -262,15 +263,35 @@
 - **仍未自动验证**：`runas` 的 UAC 同意/取消流程（无法自动点安全桌面弹窗）；DDE 型文件关联（如旧 Office）的异步错误回报。`Windows` 以外的 stub 保持「仅支持 Windows」。
 - **版本/发布**：`0.4.4 → 0.4.5`（Cargo/README/官网/GUIDE），tag `v0.4.5` 触发 CI Build + Release；扩展不变。
 
+## D28. v0.4.6：扩展管理 / 扩展商店按 GPUI 版设计复刻（用户反馈）
+
+- **问题**：v0.4.x 迁移后的设置页把「扩展管理 / 扩展商店」换成了另一套设计（36 px 0x05 搜索框 + 「搜索已安装扩展（名称、关键字、DLL）…」、居中「已安装扩展 · N」+「重新扫描」、行内 `keyword + 空格` + 「已启用」pill + 「禁用 / 卸载」按钮、底部 ABI 说明；商店搜索框在最上、排序 segmented、主色 Download 按钮、pill「已安装 vX」、无页头「复制开发提示词」/无旧空态/无「已加载全部结果」，与旧 GPUI 版差距过大）。
+- **基准**：`920c8d4` 的 `render_extension_row` / `render_settings_installed` / `render_settings_market` / `settings_search_box` / `render_settings_header`，以及官网旧截图 `assets/store.png`、`store-empty.png`、`settings-general.png`（已备份到 `old-shots/gpui-site/`）。
+- **复刻内容**（`crates/kite-launcher/src/ui_settings.rs`）：
+  - **窗口**：`SETTINGS_H` 640 → **684**（旧 `WIN_H_EXT`，设置窗口 780×684）；通用 / 关于页也随之恢复旧高度。
+  - **共享搜索框** `old_search_box`：34 px 高、px 10 / gap 8、圆角 8、白 0x08 填充 + 0x10 描边、14 px `IconName::Search`（dim）、CPUI `TextInput` 的 `clearable()` 清空 ×；恢复旧 placeholder「搜索已安装的扩展（名称、关键字、作者）」「搜索扩展（名称、描述、作者）」。
+  - **扩展管理**：搜索框 → 页头行（左「扩展管理」11 semibold dim +「将扩展的 .zip 安装包或 .dll 文件拖入窗口即可安装」10.5 dim；右「已安装 N 个扩展」或「匹配 M / N 个扩展」）→ 旧式行：34 px 着色图标块 + 13.5 semibold 名称 + 10.5 dim 元信息 + 11.5 muted 描述 + keyword keycap；右侧 38×22 旧开关（accent 色，点击切换）、旧「重启生效」/「更新到 vX」tinted 小按钮（来自 `source_repo_for_file` + `latest_version_for_repo` + `file_pending_replace`；更新中… 文案）、`user_installed` 时 24 px 描边垃圾桶「卸载」（悬停 danger）；禁用行 opacity 0.6。**移除**「重新扫描」按钮与底部 ABI 说明；错误改为旧琥珀色卡片；空态「未发现扩展。到「扩展商店」安装，或将扩展的 .zip / .dll 文件拖入窗口安装。」；无匹配卡片「没有找到与“X”匹配的已安装扩展」。
+  - **ABI 字段缺失的映射**：CPUI `PluginManifest` 只有 id/name/keyword/description/version，没有旧 GPUI descriptor 的 author/icon/accent/多命令。为还原旧行外观，按已知 keyword 映射旧 manifest 值：hzero → Database / 0xFBBF24（旧 `icons/database.svg`，作者 xausky）；json → Braces / 0xF59E0B（AMBER）；timer → Timer / 0x7C9CFF；mon → Monitor / 0x22D3EE；timestamp → Clock / 0x60A5FA（SKY）；color → Palette / 0xF472B6（ROSE）；已知官方扩展作者显示 Kite，未知扩展回退 `IconName::Plug` / 0x7C9CFF 与 DLL 名。旧的多命令 keyword chips 无法还原（ABI v1 每扩展一个 keyword），只显示该 keyword。
+  - **扩展商店**：页头行（左「扩展商店 · GitHub topic: kite-ext」+「共 N 个仓库」或「已加载 N / 共 M 个仓库」；右「复制开发提示词」accent chip + `Star 最多` / `最近更新` chips + `刷新`（加载时「搜索中…」））→ 搜索框 → 行：34 px accent 0x22 globe 图标块、13 semibold `full_name` + 旧版本徽标 `v{latest}` + 金色 `★ N`、11.5 muted 描述（无简介时「（该仓库没有填写简介）」）；右侧状态文字「已安装 / 可更新 vX / 待重启生效」+ 旧按钮（安装 / 更新为 accent 0x26+0x55，重新安装为灰 0x08+0x14，任一安装中整体 opacity 0.5，安装中… / 更新中…）；空态旧卡片（「正在从 GitHub 搜索 kite-ext 主题的扩展仓库…」/ 错误琥珀卡 /「没有找到与“X”匹配的扩展仓库」+ 复制开发指引提示词 callout）；底部加载区「正在加载更多…」/ 错误 +「重试」/「加载更多」/「已加载全部结果」；**移除**底部 ABI 说明；恢复「复制开发提示词」两处入口（复制 `GUIDE_PROMPT`，footer notice 用旧文案「已复制插件开发提示词，可粘贴给任意 AI Agent 并替换需求占位」）。
+  - **滚动**：实现旧版商店无限滚动——距底 ≤ 180 px 自动 `load_more_market()`（抽成纯函数 `market_should_autoload(offset, max_offset, loaded, has_more, loading, loading_more, has_error)`，带单测；`max_offset == 0` 不触发）；「加载更多」保留兜底。另把此前只置位未消费的 `settings_scroll_top` 接到 CPUI `set_scroll_offset(&scroll_resp, 0.0)`：切 tab / 改搜索 / 改排序后回到顶部。
+  - **工具**：`KITE_TEST_SETTINGS_TAB=installed|market`（`--help` 列出）打开设置时直接切到对应 tab，便于离屏/截图自动化；`kite-preview` 新增 `--demo-market` / `--demo-market-empty`，不联网注入 5 个演示仓库/版本与空查询，用于可复现的 `settings-market.png`、`settings-market-empty.png` 生成。
+- **验证**：
+  - 新增 `crates/kite-launcher/tests/settings_tabs.rs`（离屏 780×684，CPUI `Context`/`Offscreen` 驱动 pointer 点击与文本输入，无真实桌面/剪贴板/网络）：① 扩展管理空态 → 点搜索框输入 `zzzz` → 无匹配卡片（像素差 > 500）→ 点清空 × → query 清空、恢复原页面；② 预载 5 仓库的 General 页 → 点「扩展商店」tab → tab 切换且不触发网络 → 点页头「复制开发提示词」→ notice 为旧文案 → 设 `zzzzzzz` 空结果 → 点空态 callout → notice 旧文案 → loading / error 卡片渲染；③ 2 仓库 + `has_more` 短列表不自动加载，搜索更新页面。
+  - `ui_settings::tests` +3：已知扩展 icon/accent 映射、作者映射、`market_should_autoload` 的 180 px 阈值与 6 个 guard。
+  - 离屏截图（`kite-preview`，真实扩展目录 + `--demo-market`）更新 `docs/screenshots/settings-general.png`、`settings-general-light.png`、`settings-installed.png`、`settings-market.png`（均 780×684），与旧 `store.png` / `store-empty.png` 布局逐项对照（页头、34 px 搜索框、行高/列、按钮/状态、空态 callout、底部提示）。
+  - `cargo test --workspace` 全绿（core 25、launcher lib 30+1 ignored、settings_tabs 3、home 4 个离屏测试各 1、sdk 4、doctest 1+1 ignored）；release 0 warning；`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
+- **未做**：扩展图标/作者/多命令无法从 ABI v1 manifest 恢复（需扩 ABI，未改）；旧版扩展管理/商店使用 `settings_scroll` 的历史滚动位置在某些切换时的精确还原未逐帧比对（已恢复切页/搜索/排序回顶 + 商店自动翻页）。
+- **版本**：`0.4.5 → 0.4.6`（Cargo/README/官网/GUIDE），扩展仓库不变。
+
 ## 其它行为细节（保守沿用旧版）
 
-- 搜索结果上限 `MAX_RESULTS = 80`；主页每页 `HOME_PAGE_SIZE = 48`；窗口尺寸常量 `WIN_W=780, WIN_H_COMPACT=514, WIN_H_EXT=684`、`SETTINGS_W=780, SETTINGS_H=640`、`DETACHED_W=920, DETACHED_H=680`。
+- 搜索结果上限 `MAX_RESULTS = 80`；主页每页 `HOME_PAGE_SIZE = 48`；窗口尺寸常量 `WIN_W=780, WIN_H_COMPACT=514, WIN_H_EXT=684`、`SETTINGS_W=780, SETTINGS_H=684`（v0.4.6 起恢复旧设置窗高度）、`DETACHED_W=920, DETACHED_H=680`。
 - 搜索索引组成与顺序：Start Menu 快捷方式 + UWP（`compose_apps`）→ 已启用扩展 → `settings_data::system_tools()`（22）→ `settings_pages()`（58）→ `builtin_commands()`（2）；运行时后台重扫（启动后首次显示 + 每次唤起 + 关闭设置后），`Get-StartApps` 3 秒节流。
 - 空查询首页：收藏置顶 + 按使用频率/时间排序（`kite_core::home::home_items` 原逻辑），网格仅图标 + 名称。
 - 启动：`kite_core::launch::{execute,run_as_admin,reveal_in_explorer}` 保持不变，后台线程执行；启动中状态条「正在启动 {title}」（三个点脉动，基于 `ui.elapsed()` + `request_repaint_after(33ms)`）；成功隐藏、失败显示错误。取消/失败文案沿用。
 - 设置→常规：热键录制、开机自启（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写 `"{exe}" --hidden`；`AppSettings::load` 以注册表为准）、外观、关于/检查更新/下载并安装（Inno Setup → 启动后退出）、重启/退出/数据目录展示。
-- 设置→扩展管理：已装列表（启用/禁用/卸载/重新扫描/搜索/错误红条）、提示拖入安装与 ABI 说明。
-- 设置→扩展商店：GitHub `topic:kite-ext` 搜索（`market.rs` 原逻辑）、排序 Star/最近、分页（30/页，加载更多）、版本检查（`latest_tag`，缓存/限流处理）、安装校验（新 ABI + CPUI 精确版本，旧 GPUI 包提示不兼容）、`extension_sources` 记录、延迟替换。
+- 设置→扩展管理：已装列表（启用/禁用/卸载/搜索/错误卡片）、提示拖入安装；v0.4.6 起按旧 GPUI 版复刻（见 D28：旧开关/版本徽标/更新到 vX/重启生效/卸载描边按钮，无「重新扫描」与 ABI 说明）。
+- 设置→扩展商店：GitHub `topic:kite-ext` 搜索（`market.rs` 原逻辑）、排序 Star/最近、分页（30/页，加载更多 + 距底 180 px 自动加载）、版本检查（`latest_tag`，缓存/限流处理）、安装校验（新 ABI + CPUI 精确版本，旧 GPUI 包提示不兼容）、`extension_sources` 记录、延迟替换；v0.4.6 起按旧 GPUI 版复刻（见 D28：页头复制开发提示词、旧行/旧空态/加载底部）。
 - 托盘：沿用 `tray.rs`（左键 Show、右键菜单 显示/设置/退出；`TrayCommand` 转发到 `AppMsg::Tray`）。托盘图标来自 `assets/kite.ico`（`LoadImageW`），失败回退系统默认图标。
 - `AppSettings::load/save`、`UsageStore::{load, record, search_boost, empty_query_score}`、`rank`、`calc`、`home` 等核心逻辑与单测未改（除 D10）。
 - 旧 `plugins::ExtensionInputFn/ExtensionCaretFn/ExtensionMouseFn`、`HostView`、`ExtensionDescriptor` 等 API 删除；旧扩展 DLL 不能运行（提示升级）。

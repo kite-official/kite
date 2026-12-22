@@ -37,7 +37,8 @@ pub const WIN_W: f32 = 780.0;
 pub const WIN_H_COMPACT: f32 = 514.0;
 pub const WIN_H_EXT: f32 = 684.0;
 pub const SETTINGS_W: f32 = 780.0;
-pub const SETTINGS_H: f32 = 640.0;
+/// Same height as the old GPUI settings window (`WIN_H_EXT`, 780 × 684).
+pub const SETTINGS_H: f32 = 684.0;
 pub const DETACHED_W: f32 = 920.0;
 pub const DETACHED_H: f32 = 680.0;
 pub const MAX_RESULTS: usize = 80;
@@ -1778,6 +1779,14 @@ impl LauncherApp {
         self.settings_seen_open = false;
         self.settings_pinned = false;
         self.settings_tab = SettingsTab::General;
+        // Test / screenshot hook: open the settings window directly on a tab.
+        if let Ok(tab) = std::env::var("KITE_TEST_SETTINGS_TAB") {
+            self.settings_tab = match tab.trim().to_ascii_lowercase().as_str() {
+                "installed" | "extensions" => SettingsTab::Extensions,
+                "market" => SettingsTab::Market,
+                _ => SettingsTab::General,
+            };
+        }
         self.settings_scroll_top = true;
         if !self.market.loaded && !self.market.loading {
             self.refresh_market();

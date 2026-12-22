@@ -2,7 +2,7 @@
 
 Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写的 Windows 原生效率启动器：按下 `Alt + Space`（可在设置中自由修改）唤起面板，搜索应用、系统设置和内置命令，或者输入 `扩展关键字` 后按 Enter 进入扩展提供的自定义界面（关键字后可带参数）。整个界面由 CPUI 的**纯 CPU 立即模式软件渲染器**绘制——**不使用 WebView、不依赖 GPU / D3D11 / 着色器**，常驻低占用。
 
-> **v0.4.5：CPUI 0.4.2 / 插件 ABI v1——不兼容旧 GPUI 扩展！**
+> **v0.4.6：CPUI 0.4.2 / 插件 ABI v1——不兼容旧 GPUI 扩展！**
 > 从 v0.4.0 起 Kite 由 GPUI + D3D11 整体迁移到 CPUI + Kite 插件 ABI v1。旧版基于 GPUI 的扩展 DLL（只导出 `kite_extension_entry_v1`）**无法**在新宿主中运行：加载器会明确提示「此扩展基于旧版 GPUI 协议，请升级到 CPUI 版本」。扩展作者请按 [`crates/kite-sdk/README.md`](crates/kite-sdk/README.md) 与示例 [`examples/hello-plugin`](examples/hello-plugin) 用 `kite-sdk 0.2` 重新编译（新的 `Plugin` trait + `export_plugin!`，`kite_plugin_*` 导出符号）。
 
 官网：<https://kite-official.github.io/> · 扩展开发指南（已按插件 ABI v1 / CPUI 重写）：<https://kite-official.github.io/GUIDE.md> · 下载：[Releases](https://github.com/kite-official/kite/releases/latest)
@@ -27,7 +27,7 @@ Kite 是一个用 **Rust + [CPUI 0.4.2](https://crates.io/crates/cpui)** 编写�
 - **分类筛选**：`Tab` / `Shift + Tab` 在 全部 / 应用 / 工具 / 设置 / 扩展 间切换（也可点击搜索框下方的分类标签）；空查询网格同样按分类过滤。
 - **原生扩展系统（Kite 插件 ABI v1）**：扩展是独立的 Rust `cdylib`（`kite-sdk 0.2`），通过 `#[repr(C)]` 纯数据 + `HostApi` 回调与宿主交互，在宿主交给它的 `&mut cpui::Ui` 上直接绘制自定义界面。在搜索框输入 `关键字`（或 `关键字 参数`）并按 Enter / 点击扩展搜索结果时宿主调用 `create`，每帧调用 `ui()`，按 `Esc` / 点扩展标签上的 × / 隐藏面板时调用 `destroy`。与旧版 Kite 一致：输入过程中不会自动跳转；进入插件后顶部只显示扩展标签头，**不再有宿主的搜索参数输入行**，键盘与鼠标输入直接交给扩展自己的控件（例如 JSON 代码编辑器、编码小助手的工具输入框）。插件 panic 被 `catch_unwind` 隔离并显示错误页，不会拖垮宿主。也可以直接把本地扩展的 `.zip` 安装包或 `.dll` 文件拖入 Kite 主窗口或设置窗口安装，拖入时窗口会显示「松开以安装扩展」提示（设置 → 扩展管理 也提供「安装本地扩展」入口）。**旧版 GPUI 扩展 DLL 不能运行**，宿主会给出明确的升级提示。
 - **独立窗口**：扩展打开后可按 `Ctrl + D` 把扩展视图分离为独立顶层窗口，自带标题栏（可拖动 / 缩放）与置顶、最小化、关闭按钮；标题栏下面直接是扩展自己的界面（**与旧版一致，没有额外的宿主搜索框**），键盘/IME/鼠标直接交给插件控件（JSON 编辑器在分离窗口同样自动获得焦点）；分离时已输入的参数（如 `timestamp md5 hello`）会保留并传给 `ctx.query()`。设置页（右上角齿轮、搜索「设置」或托盘「设置」）同样以独立窗口打开。
-- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
+- **扩展商店**：启动器**不内置任何扩展**，所有扩展都是独立仓库，在 **设置 → 扩展商店**（GitHub `kite-ext` topic，按 Star / 最近更新排序，可搜索、分页加载）一键安装到 `%APPDATA%\Kite\extensions`（或 `KITE_DATA_DIR` 下的 `extensions`），在 **设置 → 扩展管理** 里启用 / 禁用 / 卸载 / 搜索。**扩展管理与扩展商店的页面按旧 GPUI 版设计复刻**：780×684 设置窗口、34 px 搜索框、页头摘要 + 「复制开发提示词」、旧式扩展开关/卸载行与版本徽标、商店行「已安装 / 可重新安装」、空态开发提示词卡片、底部「加载更多 / 已加载全部结果」，以及距底 180 px 自动加载下一页。安装前会校验 ABI 版本（`kite_plugin_abi_version`）与 CPUI 版本（需精确 0.4.2）；旧版 GPUI 扩展包会被拒绝并说明原因。
 - **官方扩展**（独立仓库，**已全部迁移到 Kite 插件 ABI v1 / `kite-sdk 0.2` / CPUI 0.4.2 立即模式，并按旧版截图回归了原本的布局、功能与样式**；各仓库已推送 `main` 并发布 v0.2.x Release：kite-ext-json **v0.2.2**、kite-ext-color **v0.2.2**，kite-ext-monitor / kite-ext-codehelper / kite-ext-focus **v0.2.1**，kite-ext-hzero-crypto **v0.2.0**。商店里旧 GPUI 包在 v0.4.0 会被校验拒绝并提示升级，扩展更新为上述新 ABI 版本后即可在商店安装）：
   - [kite-ext-focus](https://github.com/kite-official/kite-ext-focus) — 主关键字 `timer` 番茄钟（旧版外观：胶囊阶段 chip、206px 进度环 + 圆头弧、50px 倒计时、渐变主按钮、重置/下一阶段、复制进度、完成提示音）；
   - [kite-ext-monitor](https://github.com/kite-official/kite-ext-monitor) — 主关键字 `mon` 系统监控（旧版仪表盘布局：面板内标题行 + 右上「暂停/复制报告」、四张带色点与底部强调线的指标卡、占满剩余高度的 Top 进程面板；`request_repaint_after` 1s 刷新）；
@@ -66,7 +66,7 @@ Kite 启动时会在后台静默检查 [Releases](https://github.com/kite-offici
 | `--show` | 启动后显示主面板（默认） |
 | `--no-hotkey` | 不注册全局热键（排查冲突 / 隔离测试） |
 | `--no-tray` | 不创建托盘图标（隔离测试用） |
-| `--version` / `-V` | 打印 `kite 0.4.5 · cpui 0.4.2 · plugin-abi 1` 后退出 |
+| `--version` / `-V` | 打印 `kite 0.4.6 · cpui 0.4.2 · plugin-abi 1` 后退出 |
 | `--help` / `-h` | 帮助 |
 | `--wait-pid=N` | 等待 PID N 退出后再启动（重启替换用） |
 | `KITE_DATA_DIR` | 配置与数据目录（`settings.json`、`usage.json`、`panic.log`、`extensions/`）；默认 `%APPDATA%\Kite` |
@@ -202,7 +202,7 @@ python tools/package.py `
 ### 测试与验证
 
 - `cargo test --workspace`：`kite-core` 21 个既有单测全部保留通过；`kite-launcher` 的 hotkey/market/update 既有单测 + 新增 launcher 纯逻辑单测（分类 Tab 循环与过滤映射、插件关键字前缀规则、星标计数、收藏规则等）；`kite-sdk` 单测 + doctest。
-- `kite-preview`：见上；`docs/screenshots/` 中的图片即由它输出（BMP 原图 + PNG 预览）。
+- `kite-preview`：见上；`docs/screenshots/` 中的图片即由它输出（BMP 原图 + PNG 预览）。`--demo-market` / `--demo-market-empty` 可不联网生成商店演示截图；设置页离屏测试见 `crates/kite-launcher/tests/settings_tabs.rs`；`KITE_TEST_SETTINGS_TAB=installed|market` 可在打开设置时直接切到对应 tab。
 - `scripts/isolated_run_test.py`（以 CPUI 示例启动器的私有桌面脚本为模板改写）：`CreateDesktopW("KiteTest-<pid>")` + `CreateProcessW(STARTUPINFO.lpDesktop, SW_HIDE)` + 独立临时 `KITE_DATA_DIR` / `KITE_EXTENSIONS_DIR` / `KITE_PLUGIN_DIR` / `KITE_INSTANCE_SUFFIX`，断言 `--version` 正常、首实例 `--no-hotkey --hidden` 常驻且默认不显示窗口、第二实例自行退出并唤醒首实例显示 `Kite` 窗口、`panic.log` 不存在；清理 `TerminateProcess` + `CloseDesktop`，不触碰用户真实桌面上的任何窗口或输入。
   ```powershell
   python scripts/isolated_run_test.py --exe D:\path\to\kite.exe
@@ -212,7 +212,7 @@ python tools/package.py `
 ### CI
 
 - `.github/workflows/build.yml` 调用独立仓库 [kite-build-actions](https://github.com/kite-official/kite-build-actions) 的可复用工作流 `build-launcher.yml`（固定 Rust 1.100.0）。
-- 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip` 与 `KiteSetup-<版本>.exe`。当前版本 **v0.4.5**（CPUI / 插件 ABI v1）。
+- 每次 push / PR 构建并上传 `kite-windows-x64` 工件；推送 `v*` 标签时自动创建/更新 GitHub Release 并附带 `kite-windows-x64.zip` 与 `KiteSetup-<版本>.exe`。当前版本 **v0.4.6**（CPUI / 插件 ABI v1）。
 - 开启 `build_setup: true` 后 CI 用 Inno Setup 6 编译 `installer/kite.iss`，产出 `KiteSetup-<版本>.exe`。
 - 构建不再需要任何着色器步骤。扩展仓库各自带有自包含的 `.github/workflows/release.yml`：检出本扩展与 `kite-official/kite`（兄弟目录）→ 固定 Rust 1.100.0 → `cargo test` / `cargo build --release` → 打包 `kite-ext-<name>-windows-x64.zip` → 上传 artifact；推送 `v*` 标签时自动发布 GitHub Release。扩展商店按 Release 提供新 ABI 版本。
 
@@ -265,7 +265,7 @@ export_plugin!(Hello);
 ## 迁移文档
 
 - [`docs/migration-map.md`](docs/migration-map.md)：迁移前基线（测试数量/耗时）、旧 `Launcher` 66 个状态字段与 21 个界面区块清单（含行号）、每文件 GPUI/Win32 依赖点、目标模块映射、§8 功能对齐清单。
-- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D27）、取舍与回退方案、待真机确认项。
+- [`docs/migration-decisions.md`](docs/migration-decisions.md)：所有影响正确性的选择与理由（D1–D28）、取舍与回退方案、待真机确认项。
 - [`docs/verification.md`](docs/verification.md)：基线 / 最终测试数量与耗时、依赖树检查、预览命令与截图矩阵、私有桌面冒烟输出（5/5 PASSED）、示例扩展 ABI 探针结果。
 
 ## 许可

@@ -1,19 +1,15 @@
 //! Immediate-mode UI for the standalone settings window (常规 / 扩展管理 /
 //! 扩展商店) and the detached extension window (`Ctrl+D`).
 
-use std::time::Duration;
-
 use cpui::{Color, CursorIcon, IconName, Key, Rect, Style, ToastPosition, Ui};
 
 use crate::hotkey::Hotkey;
-use crate::launcher::{
-    stars_label, DetachedState, LauncherApp, SettingsTab, VersionState, WIN_H_EXT,
-};
+use crate::launcher::{DetachedState, LauncherApp, SettingsTab, WIN_H_EXT};
 use crate::market::{self, MarketSort};
 use crate::plugins::PluginInfo;
 use crate::settings::ThemePref;
 use crate::theme;
-use crate::ui::{self, keycap, pill, soft_badge};
+use crate::ui::{self, keycap, soft_badge};
 use crate::update;
 
 const _: f32 = WIN_H_EXT;
@@ -168,24 +164,6 @@ fn window_button(ui: &mut Ui<'_>, icon: IconName, tip: &str, active: bool, dange
     resp.clicked()
 }
 
-fn error_row(ui: &mut Ui<'_>, message: &str) {
-    let danger = ui.theme().danger;
-    ui.container(
-        Style::row()
-            .w_fill()
-            .p(9.0)
-            .gap(8.0)
-            .items_center()
-            .rounded(8.0)
-            .bg(danger.alpha(0.10))
-            .border(1.0, danger.alpha(0.30)),
-    )
-    .children(|ui| {
-        ui.icon(IconName::Warning).size(15.0).text_color(danger);
-        ui.text(message).text_size(11.5).text_color(danger).w_fill();
-    });
-}
-
 // ---------------------------------------------------------------------------
 // Settings window
 // ---------------------------------------------------------------------------
@@ -331,7 +309,7 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
 
             // 内容滚动区：px 20 / pb 12 / gap 8，与旧版一致。
             ui.container(Style::column().w_fill().h_fill()).children(|ui| {
-                ui.scroll().w_fill().h_fill().children(|ui| {
+                let (_, scroll_resp) = ui.scroll().w_fill().h_fill().children_with_response(|ui| {
                     ui.column()
                         .w_fill()
                         .px(20.0)
@@ -347,6 +325,27 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                             }
                         });
                 });
+                // Old settings scroll handle: reset to the top on tab switch,
+                // sort/search changes; the store auto-loads the next page when
+                // within 180 px of the bottom (with the "加载更多" button as
+                // fallback), matching the GPUI implementation.
+                if app.settings_scroll_top {
+                    ui.set_scroll_offset(&scroll_resp, 0.0);
+                } else if app.settings_tab == SettingsTab::Market {
+                    if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
+                        if market_should_autoload(
+                            metrics.offset,
+                            metrics.max_offset(),
+                            app.market.loaded,
+                            app.market.has_more,
+                            app.market.loading,
+                            app.market.loading_more,
+                            app.market.error.is_some(),
+                        ) {
+                            app.load_more_market();
+                        }
+                    }
+                }
             });
 
             // 旧版底部提示栏：Esc 提示 + 自动保存/通知 + 重启 Kite。
@@ -840,49 +839,123 @@ fn general_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
 // Installed extensions (扩展管理)
 // ---------------------------------------------------------------------------
 
-fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
+// ---------------------------------------------------------------------------
+// Old GPUI look for extension management / marketplace
+// ---------------------------------------------------------------------------
+
+/// Old GPUI manifests carried per-extension icon/accent metadata. CPUI plugin
+/// ABI v1 only has id / name / keyword / description / version, so map the
+/// known keyword set back to its GPUI-era icon tile; unknown extensions fall
+/// back to the generic plug tile.
+fn extension_look(plugin: &PluginInfo) -> (IconName, u32) {
+    match plugin.keyword.as_str() {
+        "hzero" => (IconName::Database, 0xFBBF24),
+        "json" => (IconName::Braces, 0xF59E0B),
+        "timer" => (IconName::Timer, 0x7C9CFF),
+        "mon" => (IconName::Monitor, 0x22D3EE),
+        "timestamp" => (IconName::Clock, 0x60A5FA),
+        "color" => (IconName::Palette, 0xF472B6),
+        _ => (IconName::Plug, 0x7C9CFF),
+    }
+}
+
+/// Author in the old `vX · author · 用户安装` meta line. The ABI has no author
+/// field: known extensions keep their GPUI-era author, others show their DLL.
+fn extension_source_label(plugin: &PluginInfo) -> String {
+    match plugin.keyword.as_str() {
+        "hzero" => "xausky".to_string(),
+        "json" | "timer" | "mon" | "timestamp" | "color" => "Kite".to_string(),
+        _ => plugin.dll_name.clone(),
+    }
+}
+
+/// Old 34 px tinted extension icon tile (8 px radius, 17 px glyph).
+fn extension_tile(ui: &mut Ui<'_>, icon: IconName, accent: u32) {
+    ui.container(
+        Style::row()
+            .size(34.0, 34.0)
+            .items_center()
+            .justify_center()
+            .rounded(8.0)
+            .bg(theme::tint(accent, 0x26))
+            .border(1.0, theme::tint(accent, 0x40)),
+    )
+    .children(|ui| {
+        ui.icon(icon).size(17.0).text_color(Color::hex(accent));
+    });
+}
+
+/// Old shared search box: 34 px high, 8 px radius, white(0x08) fill,
+/// white(0x10) border, magnifier + search input + clear cross.
+fn old_search_box(ui: &mut Ui<'_>, value: &mut String, placeholder: &str) -> bool {
     let t = ui.theme();
+    let mut changed = false;
     ui.container(
         Style::row()
             .w_fill()
-            .h(36.0)
+            .h(34.0)
             .px(10.0)
             .gap(8.0)
             .items_center()
             .rounded(8.0)
-            .bg(theme::overlay(&t, 0x05))
-            .border(1.0, theme::overlay(&t, 0x0C)),
+            .bg(theme::overlay(&t, 0x08))
+            .border(1.0, theme::overlay(&t, 0x10)),
     )
     .children(|ui| {
         ui.icon(IconName::Search)
             .size(14.0)
-            .text_color(t.muted_foreground);
+            .text_color(theme::dim(&t));
         let input = ui
-            .text_input(&mut app.installed_query)
-            .placeholder("搜索已安装扩展（名称、关键字、DLL）…")
+            .text_input(value)
+            .placeholder(placeholder)
             .unframed()
-            .w_fill();
-        let _ = input.response();
-    });
-
-    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-        ui.text(format!("已安装扩展 · {}", app.plugins.len()))
-            .text_size(12.5)
-            .font_semibold();
-        ui.spacer();
-        if ui
-            .button("重新扫描")
-            .small()
-            .ghost()
-            .icon(IconName::Refresh)
-            .clicked()
-        {
-            app.reload_extensions();
-            app.notice = Some("已重新扫描扩展目录".to_string());
+            .w_fill()
+            .clearable();
+        if input.response().changed() {
+            changed = true;
         }
     });
+    changed
+}
 
+/// Old 24 px tinted action chip (重启生效 / 更新到 vX).
+fn tinted_action(ui: &mut Ui<'_>, icon: IconName, label: &str, tint: Color) -> bool {
+    let bg = tint.alpha(0.13);
+    let hover_bg = tint.alpha(0.20);
+    let border = tint.alpha(0.33);
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .h(24.0)
+                .px(8.0)
+                .gap(5.0)
+                .items_center()
+                .rounded(5.0)
+                .border(1.0, border)
+                .bg(bg)
+        )
+        .hover(move |s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            ui.icon(icon).size(12.0).text_color(tint);
+            ui.text(label).text_size(11.0).text_color(tint);
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
+    let _ = old_search_box(
+        ui,
+        &mut app.installed_query,
+        "搜索已安装的扩展（名称、关键字、作者）",
+    );
+
+    let t = ui.theme();
     let needle = app.installed_query.trim().to_lowercase();
+    let query_text = app.installed_query.trim().to_string();
+    let total = app.plugins.len();
     let infos: Vec<PluginInfo> = app
         .plugins
         .plugins()
@@ -890,89 +963,196 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             needle.is_empty()
                 || p.name.to_lowercase().contains(&needle)
                 || p.keyword.contains(&needle)
-                || p.id.contains(&needle)
+                || p.id.to_lowercase().contains(&needle)
                 || p.description.to_lowercase().contains(&needle)
                 || p.dll_name.to_lowercase().contains(&needle)
         })
         .cloned()
         .collect();
+    let matched = infos.len();
+    let count_label = if needle.is_empty() {
+        format!("已安装 {total} 个扩展")
+    } else {
+        format!("匹配 {matched} / {total} 个扩展")
+    };
+
+    // Old heading row: caption + drag-install hint on the left, count on the right.
+    {
+        let t = ui.theme();
+        ui.container(
+            Style::row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .pt(2.0),
+        )
+        .children(|ui| {
+            ui.container(Style::row().items_center().gap(8.0))
+                .children(|ui| {
+                    ui.text("扩展管理")
+                        .text_size(11.0)
+                        .font_semibold()
+                        .text_color(theme::dim(&t));
+                    ui.text("将扩展的 .zip 安装包或 .dll 文件拖入窗口即可安装")
+                        .text_size(10.5)
+                        .text_color(theme::dim(&t));
+                });
+            ui.text(&count_label)
+                .text_size(10.5)
+                .text_color(theme::dim(&t));
+        });
+    }
+
     let mut toggle: Option<String> = None;
     let mut uninstall: Option<String> = None;
+    let mut update_repo: Option<String> = None;
+    let mut restart = false;
 
     for plugin in &infos {
         let t = ui.theme();
-        let desc: String = if plugin.description.is_empty() {
+        let (icon, accent) = extension_look(plugin);
+        let accent_color = Color::hex(accent);
+        let source_repo = app.source_repo_for_file(&plugin.dll_name);
+        let latest_version = source_repo
+            .as_deref()
+            .and_then(|repo| app.latest_version_for_repo(repo));
+        let update_available = latest_version
+            .as_deref()
+            .is_some_and(|latest| update::is_newer(latest, &plugin.version));
+        let pending_restart = app.file_pending_replace(&plugin.dll_name);
+        let busy_update = source_repo
+            .as_deref()
+            .is_some_and(|repo| app.market.busy_repo.as_deref() == Some(repo));
+        let source_label = extension_source_label(plugin);
+        let meta_text = if plugin.user_installed {
+            format!("v{} · {source_label} · 用户安装", plugin.version)
+        } else {
+            format!("v{} · {source_label}", plugin.version)
+        };
+        let description = if plugin.description.is_empty() {
             "（无描述）".to_string()
         } else {
             plugin.description.clone()
         };
+
         ui.container(
             Style::row()
                 .w_fill()
                 .px(12.0)
                 .py(10.0)
-                .gap(10.0)
+                .gap(12.0)
                 .items_center()
                 .rounded(8.0)
                 .bg(theme::overlay(&t, 0x05))
-                .border(1.0, theme::overlay(&t, 0x0C)),
+                .border(1.0, theme::overlay(&t, 0x0C))
+                .opacity(if plugin.enabled { 1.0 } else { 0.6 }),
         )
         .children(|ui| {
-            ui::icon_tile(ui, "", 0x7C9CFF, 34.0);
-            ui.column().w_fill().gap(2.0).children(|ui| {
-                ui.row().gap(7.0).items_center().children(|ui| {
-                    ui.text(&plugin.name).text_size(13.0).font_semibold();
-                    keycap(ui, &format!("{} + 空格", plugin.keyword));
-                    if plugin.enabled {
-                        pill(ui, "已启用", Color::hex(theme::SUCCESS));
-                    } else {
-                        pill(ui, "已禁用", Color::hex(theme::WARN));
-                    }
-                    if plugin.user_installed {
-                        let accent = ui.theme().accent;
-                        pill(ui, "用户安装", accent);
-                    }
+            extension_tile(ui, icon, accent);
+            ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.text(&plugin.name).text_size(13.5).font_semibold();
+                    ui.text(&meta_text)
+                        .text_size(10.5)
+                        .text_color(theme::dim(&t));
                 });
-                ui.text(&desc)
+                ui.text(&description)
                     .text_size(11.5)
                     .muted()
                     .truncate()
                     .w_fill();
-                ui.text(format!("v{} · {}", plugin.version, plugin.dll_name))
-                    .text_size(10.5)
-                    .muted();
+                keycap(ui, &plugin.keyword);
             });
-            if ui
-                .button(if plugin.enabled { "禁用" } else { "启用" })
-                .small()
-                .ghost()
-                .clicked()
-            {
-                toggle = Some(plugin.id.clone());
-            }
-            if ui
-                .button("卸载")
-                .small()
-                .danger()
-                .icon(IconName::Trash)
-                .clicked()
-            {
-                uninstall = Some(plugin.id.clone());
-            }
+            ui.row().items_center().gap(8.0).children(|ui| {
+                // Old 38×22 toggle switch.
+                let (_, sw) = ui
+                    .container(Style::row())
+                    .children_with_response(|ui| {
+                        old_switch(ui, plugin.enabled, accent_color);
+                    });
+                if sw.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if sw.clicked() {
+                    toggle = Some(plugin.id.clone());
+                }
+
+                if pending_restart {
+                    if tinted_action(ui, IconName::Refresh, "重启生效", accent_color) {
+                        restart = true;
+                    }
+                } else if update_available {
+                    if busy_update {
+                        ui.text("更新中…").text_size(10.5).muted();
+                    } else if let (Some(latest), Some(repo)) =
+                        (latest_version.as_deref(), source_repo.as_deref())
+                    {
+                        if tinted_action(
+                            ui,
+                            IconName::Refresh,
+                            &format!("更新到 v{latest}"),
+                            Color::hex(theme::WARN),
+                        ) {
+                            update_repo = Some(repo.to_string());
+                        }
+                    }
+                }
+
+                if plugin.user_installed {
+                    let (_, resp) = ui
+                        .container(
+                            Style::row()
+                                .h(24.0)
+                                .px(8.0)
+                                .gap(5.0)
+                                .items_center()
+                                .rounded(5.0)
+                                .border(1.0, theme::overlay(&t, 0x14))
+                        )
+                        .hover(move |s| s.bg(theme::tint(theme::DANGER, 0x22)))
+                        .children_with_response(|ui| {
+                            ui.icon(IconName::Trash)
+                                .size(12.0)
+                                .text_color(t.muted_foreground);
+                            ui.text("卸载")
+                                .text_size(11.0)
+                                .text_color(t.muted_foreground);
+                        });
+                    if resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
+                        uninstall = Some(plugin.id.clone());
+                    }
+                }
+            });
         });
     }
 
     for error in app.extension_errors.clone() {
-        error_row(ui, &error);
+        warn_row(ui, &error);
     }
-    if app.plugins.len() == 0 && app.extension_errors.is_empty() {
-        ui.text("没有发现扩展。把扩展 DLL 放进扩展目录，或把 .zip / .dll 直接拖进这个窗口安装。")
-            .text_size(12.0)
-            .muted();
+    if total == 0 && app.extension_errors.is_empty() {
+        ui.text("未发现扩展。到「扩展商店」安装，或将扩展的 .zip / .dll 文件拖入窗口安装。")
+            .text_size(11.5)
+            .text_color(theme::dim(&t));
+    } else if matched == 0 && !needle.is_empty() {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .px(12.0)
+                .py(14.0)
+                .items_center()
+                .rounded(8.0)
+                .bg(theme::overlay(&ui.theme(), 0x04))
+                .border(1.0, theme::overlay(&ui.theme(), 0x0A)),
+        )
+        .children(|ui| {
+            ui.text(format!("没有找到与“{query_text}”匹配的已安装扩展"))
+                .text_size(11.5)
+                .muted();
+        });
     }
-    ui.text("提示：扩展运行在 Kite 插件 ABI v1（CPUI 0.4.2）上；旧版 GPUI 协议扩展无法加载，会在上方给出明确的升级提示。")
-        .text_size(11.0)
-        .muted();
 
     if let Some(id) = toggle {
         app.toggle_extension(&id);
@@ -980,218 +1160,609 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
     if let Some(id) = uninstall {
         app.uninstall_extension(&id);
     }
+    if let Some(repo) = update_repo {
+        app.install_repo(repo);
+    }
+    if restart {
+        match crate::relaunch() {
+            Ok(()) => ui.quit(),
+            Err(error) => app.notice = Some(format!("重启失败：{error}")),
+        }
+    }
+}
+
+/// Old amber warning card for load errors in the extension pages.
+fn warn_row(ui: &mut Ui<'_>, message: &str) {
+    ui.container(
+        Style::row()
+            .w_fill()
+            .px(12.0)
+            .py(9.0)
+            .gap(8.0)
+            .items_center()
+            .rounded(8.0)
+            .bg(theme::tint(theme::WARN, 0x14))
+            .border(1.0, theme::tint(theme::WARN, 0x40)),
+    )
+    .children(|ui| {
+        ui.text(message)
+            .text_size(11.5)
+            .text_color(Color::hex(theme::WARN))
+            .w_fill();
+    });
 }
 
 // ---------------------------------------------------------------------------
-// Extension marketplace (扩展商店)
+// Extension marketplace (扩展商店) — GPUI-era layout
 // ---------------------------------------------------------------------------
+
+/// Old GPUI marketplace infinite-scroll trigger: only when the list has more
+/// pages, is idle and error-free, and the viewport is within 180 px of the
+/// bottom of a scrollable list. The "加载更多" button stays as the fallback.
+fn market_should_autoload(
+    offset: f32,
+    max_offset: f32,
+    loaded: bool,
+    has_more: bool,
+    loading: bool,
+    loading_more: bool,
+    has_error: bool,
+) -> bool {
+    max_offset > 0.0
+        && max_offset - offset <= 180.0
+        && loaded
+        && has_more
+        && !loading
+        && !loading_more
+        && !has_error
+}
 
 /// Returns true when the user asked for an immediate refresh.
 fn market_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) -> bool {
     let t = ui.theme();
-    let mut query_changed = false;
+    let market_sort = app.market.sort;
+    let market_loading = app.market.loading;
+    let market_loaded = app.market.loaded;
+    let market_repos = app.market.repos.clone();
+    let market_total = app.market.total_count;
+    let market_has_more = app.market.has_more;
+    let market_query = app.market.query.clone();
+
+    let loaded_label = if market_loaded && !market_repos.is_empty() {
+        if market_has_more {
+            format!("已加载 {} / 共 {} 个仓库", market_repos.len(), market_total)
+        } else {
+            format!("共 {} 个仓库", market_total)
+        }
+    } else {
+        String::new()
+    };
+
+    let mut copy_prompt = false;
+    let mut sort_clicked: Option<MarketSort> = None;
     let mut refresh_clicked = false;
 
+    // Old heading row: caption + count on the left; copy-prompt, sort chips and
+    // refresh on the right.
     ui.container(
         Style::row()
             .w_fill()
-            .h(36.0)
-            .px(10.0)
-            .gap(8.0)
             .items_center()
-            .rounded(8.0)
-            .bg(theme::overlay(&t, 0x05))
-            .border(1.0, theme::overlay(&t, 0x0C)),
+            .justify_between()
+            .pt(4.0),
     )
     .children(|ui| {
-        ui.icon(IconName::Search)
-            .size(14.0)
-            .text_color(t.muted_foreground);
-        let input = ui
-            .text_input(&mut app.market.query)
-            .placeholder("搜索扩展商店（GitHub topic:kite-ext）…")
-            .unframed()
-            .w_fill();
-        let response = input.response();
-        if response.changed() {
-            query_changed = true;
-        }
+        ui.container(Style::row().items_center().gap(8.0).min_w(0.0))
+            .children(|ui| {
+                ui.text("扩展商店 · GitHub topic: kite-ext")
+                    .text_size(11.0)
+                    .font_semibold()
+                    .text_color(theme::dim(&t));
+                if !loaded_label.is_empty() {
+                    ui.text(&loaded_label)
+                        .text_size(10.5)
+                        .text_color(theme::dim(&t));
+                }
+            });
+        ui.container(Style::row().items_center().gap(6.0))
+            .children(|ui| {
+                // Persistent "copy dev prompt" entry (also repeated in the empty state).
+                let bg = theme::tint(theme::ACCENT, 0x16);
+                let hover_bg = theme::tint(theme::ACCENT, 0x2C);
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(22.0)
+                            .px(8.0)
+                            .gap(5.0)
+                            .items_center()
+                            .rounded(5.0)
+                            .border(1.0, theme::tint(theme::ACCENT, 0x40))
+                            .bg(bg)
+                    )
+                    .hover(move |s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Clipboard)
+                            .size(11.0)
+                            .text_color(t.accent);
+                        ui.text("复制开发提示词")
+                            .text_size(11.0)
+                            .text_color(t.accent);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    copy_prompt = true;
+                }
+
+                for (option, label) in [
+                    (MarketSort::Stars, "Star 最多"),
+                    (MarketSort::Updated, "最近更新"),
+                ] {
+                    let active = market_sort == option;
+                    let bg = if active {
+                        theme::tint(theme::ACCENT, 0x22)
+                    } else {
+                        theme::overlay(&t, 0x07)
+                    };
+                    let border = if active {
+                        theme::tint(theme::ACCENT, 0x55)
+                    } else {
+                        theme::overlay(&t, 0x10)
+                    };
+                    let fg = if active {
+                        t.accent
+                    } else {
+                        t.muted_foreground
+                    };
+                    let hover_bg = theme::overlay(&t, 0x14);
+                    let (_, resp) = ui
+                        .container(
+                            Style::row()
+                                .h(22.0)
+                                .px(8.0)
+                                .items_center()
+                                .rounded(5.0)
+                                .border(1.0, border)
+                                .bg(bg)
+                        )
+                        .hover(move |s| s.bg(hover_bg))
+                        .children_with_response(|ui| {
+                            ui.text(label).text_size(11.0).text_color(fg);
+                        });
+                    if resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
+                        sort_clicked = Some(option);
+                    }
+                }
+
+                let refresh_label = if market_loading { "搜索中…" } else { "刷新" };
+                let refresh_hover = theme::overlay(&t, 0x14);
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(22.0)
+                            .px(8.0)
+                            .gap(5.0)
+                            .items_center()
+                            .rounded(5.0)
+                            .border(1.0, theme::overlay(&t, 0x12))
+                            .bg(theme::overlay(&t, 0x07))
+                    )
+                    .hover(move |s| s.bg(refresh_hover))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Refresh)
+                            .size(11.0)
+                            .text_color(t.muted_foreground);
+                        ui.text(refresh_label)
+                            .text_size(11.0)
+                            .text_color(t.muted_foreground);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() && !market_loading {
+                    refresh_clicked = true;
+                }
+            });
     });
 
-    let mut sort = app.market.sort;
-    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-        ui.segmented(&mut sort).small().children(|group| {
-            let _ = group.item(MarketSort::Stars, "Star 最多");
-            let _ = group.item(MarketSort::Updated, "最近更新");
-        });
-        ui.spacer();
-        if ui
-            .button("刷新")
-            .small()
-            .ghost()
-            .icon(IconName::Refresh)
-            .disabled(app.market.loading)
-            .clicked()
-        {
-            refresh_clicked = true;
-        }
-    });
-    if sort != app.market.sort {
+    if let Some(sort) = sort_clicked {
         app.set_market_sort(sort);
     }
+
+    let query_changed = old_search_box(ui, &mut app.market.query, "搜索扩展（名称、描述、作者）");
     if query_changed {
         app.settings_scroll_top = true;
         app.start_market_search(420);
     }
 
-    if app.market.loading && app.market.repos.is_empty() {
-        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-            ui.icon(IconName::Loader)
-                .size(14.0)
-                .text_color(t.accent);
-            ui.text("正在加载扩展商店…").text_size(12.0).muted();
-        });
-    }
-    if let Some(error) = app.market.error.clone() {
-        let danger = t.danger;
-        ui.container(
-            Style::row()
-                .w_fill()
-                .p(10.0)
-                .gap(8.0)
-                .items_center()
-                .rounded(8.0)
-                .bg(danger.alpha(0.10))
-                .border(1.0, danger.alpha(0.30)),
-        )
-        .children(|ui| {
-            ui.icon(IconName::Warning).size(15.0).text_color(danger);
-            ui.text(&error)
-                .text_size(11.5)
-                .text_color(danger)
-                .w_fill();
-            if ui.button("重试").small().outline().clicked() {
-                refresh_clicked = true;
-            }
-        });
+    // Re-read state after a possible sort / search start above.
+    let loading = app.market.loading;
+    let loading_more = app.market.loading_more;
+    let loaded = app.market.loaded;
+    let error = app.market.error.clone();
+    let repos = app.market.repos.clone();
+    let has_more = app.market.has_more;
+    let busy_repo = app.market.busy_repo.clone();
+    let any_busy = busy_repo.is_some();
+
+    let mut install_target: Option<String> = None;
+    let mut load_more_clicked = false;
+    let mut restart = false;
+
+    if repos.is_empty() {
+        if loading {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .px(12.0)
+                    .py(14.0)
+                    .items_center()
+                    .rounded(8.0)
+                    .bg(theme::overlay(&t, 0x04))
+                    .border(1.0, theme::overlay(&t, 0x0A)),
+            )
+            .children(|ui| {
+                ui.text("正在从 GitHub 搜索 kite-ext 主题的扩展仓库…")
+                    .text_size(11.5)
+                    .muted();
+            });
+        } else if let Some(error) = &error {
+            warn_row(ui, error);
+        } else if loaded {
+            let empty_text = if market_query.trim().is_empty() {
+                "暂未找到包含 kite-ext 主题的仓库".to_string()
+            } else {
+                format!("没有找到与“{}”匹配的扩展仓库", market_query.trim())
+            };
+            let bg = theme::tint(theme::ACCENT, 0x16);
+            let hover_bg = theme::tint(theme::ACCENT, 0x2A);
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .gap(8.0)
+                    .items_start()
+                    .px(12.0)
+                    .py(14.0)
+                    .rounded(8.0)
+                    .bg(theme::overlay(&t, 0x04))
+                    .border(1.0, theme::overlay(&t, 0x0A)),
+            )
+            .children(|ui| {
+                ui.text(&empty_text).text_size(11.5).muted();
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(24.0)
+                            .px(10.0)
+                            .gap(6.0)
+                            .items_center()
+                            .rounded(5.0)
+                            .border(1.0, theme::tint(theme::ACCENT, 0x44))
+                            .bg(bg)
+                    )
+                    .hover(move |s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Clipboard)
+                            .size(11.0)
+                            .text_color(t.accent);
+                        ui.text("没有找到想要的扩展？复制开发指引提示词，粘贴给任意 AI Agent 帮你开发扩展")
+                            .text_size(11.5)
+                            .text_color(t.accent);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    copy_prompt = true;
+                }
+            });
+        }
     }
 
-    let repos = app.market.repos.clone();
-    let mut install_target: Option<String> = None;
     for repo in &repos {
+        let t = ui.theme();
         let expected = market::expected_dll_name(repo);
         let installed_version = app.installed_version_for_file(&expected);
-        let latest = app.latest_version_for_repo(&repo.full_name);
-        let busy = app.market.busy_repo.as_deref() == Some(repo.full_name.as_str());
-        let pending = app.file_pending_replace(&expected);
-        let version_state = app.market.versions.get(&repo.full_name).cloned();
-        let label = match (&latest, &installed_version) {
-            (Some(latest), Some(installed)) if update::is_newer(latest, installed) => "更新",
-            (_, Some(_)) => "重新安装",
-            _ => "安装",
+        let installed = installed_version.is_some();
+        let latest_version = app.latest_version_for_repo(&repo.full_name);
+        let update_available = match (&installed_version, &latest_version) {
+            (Some(current), Some(latest)) => update::is_newer(latest, current),
+            _ => false,
         };
-        let t = ui.theme();
+        let pending_restart = installed && app.file_pending_replace(&expected);
+        let busy = busy_repo.as_deref() == Some(repo.full_name.as_str());
+        let description = repo
+            .description
+            .clone()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "（该仓库没有填写简介）".to_string());
+        let (installed_label, installed_color) = if installed {
+            if pending_restart {
+                ("待重启生效".to_string(), t.accent)
+            } else if update_available {
+                let latest = latest_version.clone().unwrap_or_default();
+                (format!("可更新 v{latest}"), Color::hex(theme::WARN))
+            } else {
+                ("已安装".to_string(), Color::hex(theme::SUCCESS))
+            }
+        } else {
+            (String::new(), Color::hex(theme::SUCCESS))
+        };
+
         ui.container(
             Style::row()
                 .w_fill()
                 .px(12.0)
                 .py(10.0)
-                .gap(10.0)
+                .gap(12.0)
                 .items_center()
                 .rounded(8.0)
                 .bg(theme::overlay(&t, 0x05))
                 .border(1.0, theme::overlay(&t, 0x0C)),
         )
         .children(|ui| {
+            // Old store rows used a globe tile (accent tint) as the repo icon.
+            ui.container(
+                Style::row()
+                    .size(34.0, 34.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(8.0)
+                    .bg(theme::tint(theme::ACCENT, 0x22)),
+            )
+            .children(|ui| {
+                ui.icon(IconName::Globe).size(17.0).text_color(t.accent);
+            });
+
             ui.column().w_fill().gap(3.0).children(|ui| {
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+                ui.row().items_center().gap(8.0).children(|ui| {
                     ui.text(&repo.full_name)
                         .text_size(13.0)
                         .font_semibold()
                         .truncate();
-                    ui.icon(IconName::Star)
-                        .size(12.0)
+                    if let Some(latest) = &latest_version {
+                        ui.container(
+                            Style::row()
+                                .h(18.0)
+                                .px(6.0)
+                                .items_center()
+                                .rounded(4.0)
+                                .bg(theme::overlay(&t, 0x0A))
+                                .border(1.0, theme::overlay(&t, 0x12)),
+                        )
+                        .children(|ui| {
+                            ui.text(format!("v{latest}"))
+                                .text_size(10.0)
+                                .text_color(theme::dim(&t));
+                        });
+                    }
+                    ui.text(format!("★ {}", repo.stargazers_count))
+                        .text_size(10.5)
                         .text_color(Color::hex(theme::WARN));
-                    ui.text(stars_label(repo.stargazers_count))
-                        .text_size(11.0)
-                        .muted();
                 });
-                if let Some(desc) = &repo.description {
-                    ui.text(desc)
-                        .text_size(11.5)
-                        .muted()
-                        .truncate()
-                        .w_fill();
-                }
-                ui.row().w_fill().gap(6.0).items_center().children(|ui| {
-                    if let Some(version) = &latest {
-                        ui.text(format!("最新 v{version}")).text_size(10.5).muted();
-                    } else if matches!(version_state, Some(VersionState::Loading)) {
-                        ui.text("正在检查版本…").text_size(10.5).muted();
-                    }
-                    if let Some(installed) = &installed_version {
-                        pill(ui, &format!("已安装 v{installed}"), Color::hex(theme::SUCCESS));
-                    }
-                    if pending {
-                        pill(ui, "重启后生效", Color::hex(theme::WARN));
-                    }
-                });
+                ui.text(&description)
+                    .text_size(11.5)
+                    .muted()
+                    .truncate()
+                    .w_fill();
             });
+
+            if installed {
+                ui.text(&installed_label)
+                    .text_size(10.5)
+                    .text_color(installed_color);
+            }
+
             if busy {
-                ui.row().gap(6.0).items_center().children(|ui| {
-                    ui.icon(IconName::Loader).size(13.0).text_color(t.accent);
-                    ui.text("安装中…").text_size(11.5).muted();
+                let label = if installed { "更新中…" } else { "安装中…" };
+                ui.container(
+                    Style::row()
+                        .h(26.0)
+                        .px(10.0)
+                        .items_center()
+                        .rounded(6.0)
+                        .bg(theme::overlay(&t, 0x08))
+                        .border(1.0, theme::overlay(&t, 0x12)),
+                )
+                .children(|ui| {
+                    ui.text(label).text_size(11.5).muted();
                 });
-            } else if ui
-                .button(label)
-                .small()
-                .primary()
-                .icon(IconName::Download)
-                .clicked()
-            {
-                install_target = Some(repo.full_name.clone());
+            } else if pending_restart {
+                let hover_bg = theme::tint(theme::ACCENT, 0x33);
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(26.0)
+                            .px(10.0)
+                            .gap(5.0)
+                            .items_center()
+                            .rounded(6.0)
+                            .border(1.0, theme::tint(theme::ACCENT, 0x55))
+                            .bg(theme::tint(theme::ACCENT, 0x22))
+                    )
+                    .hover(move |s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Refresh).size(12.0).text_color(t.accent);
+                        ui.text("重启生效").text_size(11.5).text_color(t.accent);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    restart = true;
+                }
+            } else {
+                let label = if update_available {
+                    "更新"
+                } else if installed {
+                    "重新安装"
+                } else {
+                    "安装"
+                };
+                let accent = update_available || !installed;
+                let bg = if accent {
+                    theme::tint(theme::ACCENT, 0x26)
+                } else {
+                    theme::overlay(&t, 0x08)
+                };
+                let border = if accent {
+                    theme::tint(theme::ACCENT, 0x55)
+                } else {
+                    theme::overlay(&t, 0x14)
+                };
+                let fg = if accent {
+                    t.accent
+                } else {
+                    t.muted_foreground
+                };
+                let hover_bg = theme::overlay(&t, 0x18);
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(26.0)
+                            .px(10.0)
+                            .items_center()
+                            .rounded(6.0)
+                            .border(1.0, border)
+                            .bg(bg)
+                            .opacity(if any_busy { 0.5 } else { 1.0 })
+                    )
+                    .hover(move |s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        ui.text(label).text_size(11.5).text_color(fg);
+                    });
+                if resp.hovered() && !any_busy {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() && !any_busy {
+                    install_target = Some(repo.full_name.clone());
+                }
             }
         });
-    }
-    if let Some(name) = install_target {
-        app.install_repo(name);
     }
 
-    if app.market.loaded && repos.is_empty() && app.market.error.is_none() {
-        ui.text("没有找到匹配的扩展。换个关键词，或到 GitHub 用 topic:kite-ext 发布你的扩展。")
-            .text_size(12.0)
-            .muted();
-    }
-    if !app.market.loading && !app.market.loaded && app.market.error.is_none() && repos.is_empty() {
-        ui.text("输入关键词搜索扩展商店，或点击「刷新」加载 GitHub kite-ext 主题仓库。")
-            .text_size(12.0)
-            .muted();
-    }
-    if app.market.loaded && !repos.is_empty() {
-        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-            ui.text(format!(
-                "已显示 {} 个仓库 · GitHub 共 {} 个匹配",
-                repos.len(),
-                app.market.total_count
-            ))
-            .text_size(11.0)
-            .muted();
-            ui.spacer();
-            if app.market.has_more {
-                if app.market.loading_more {
-                    ui.text("正在加载下一页…").text_size(11.5).muted();
-                } else if ui.button("加载更多").small().outline().clicked() {
-                    app.load_more_market();
+    // Footer row under the list: loading / retry / load-more / all loaded.
+    if !repos.is_empty() {
+        if loading_more {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .py(8.0)
+                    .items_center()
+                    .justify_center(),
+            )
+            .children(|ui| {
+                ui.text("正在加载更多…").text_size(11.0).muted();
+            });
+        } else if let Some(error) = &error {
+            let hover_t = t;
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .px(12.0)
+                    .py(9.0)
+                    .gap(8.0)
+                    .items_center()
+                    .justify_between()
+                    .rounded(8.0)
+                    .bg(theme::tint(theme::WARN, 0x14))
+                    .border(1.0, theme::tint(theme::WARN, 0x40)),
+            )
+            .children(|ui| {
+                    ui.text(error)
+                        .text_size(11.5)
+                        .text_color(Color::hex(theme::WARN))
+                        .w_fill();
+                    let (_, resp) = ui
+                        .container(
+                            Style::row()
+                                .h(24.0)
+                                .px(8.0)
+                                .items_center()
+                                .rounded(5.0)
+                                .border(1.0, theme::overlay(&t, 0x14))
+                        )
+                        .hover(move |s| s.bg(theme::overlay(&hover_t, 0x14)))
+                        .children_with_response(|ui| {
+                            ui.text("重试").text_size(11.0).muted();
+                        });
+                    if resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
+                        load_more_clicked = true;
+                    }
+                });
+        } else if has_more {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .justify_center()
+                    .py(4.0),
+            )
+            .children(|ui| {
+                let hover_t = t;
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(28.0)
+                            .px(14.0)
+                            .items_center()
+                            .rounded(6.0)
+                            .border(1.0, theme::overlay(&t, 0x12))
+                            .bg(theme::overlay(&t, 0x07))
+                    )
+                    .hover(move |s| s.bg(theme::overlay(&hover_t, 0x16)))
+                    .children_with_response(|ui| {
+                        ui.text("加载更多").text_size(11.5).muted();
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
                 }
-            }
-        });
+                if resp.clicked() {
+                    load_more_clicked = true;
+                }
+            });
+        } else if loaded {
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .py(8.0)
+                    .items_center()
+                    .justify_center(),
+            )
+            .children(|ui| {
+                ui.text("已加载全部结果")
+                    .text_size(11.0)
+                    .text_color(theme::dim(&t));
+            });
+        }
     }
-    if app.market.loading_more {
-        ui.request_repaint_after(Duration::from_millis(120));
+
+    if let Some(repo) = install_target {
+        app.install_repo(repo);
     }
-    ui.text("扩展商店通过 GitHub 的 kite-ext 主题发现扩展；安装前会校验扩展 ABI 与 CPUI 版本（需精确匹配 CPUI 0.4.2），旧版 GPUI 扩展会被拒绝并说明原因。")
-        .text_size(11.0)
-        .muted();
+    if load_more_clicked {
+        app.load_more_market();
+    }
+    if restart {
+        match crate::relaunch() {
+            Ok(()) => ui.quit(),
+            Err(error) => app.notice = Some(format!("重启失败：{error}")),
+        }
+    }
+    if copy_prompt {
+        ui.copy_text(crate::launcher::GUIDE_PROMPT.to_string());
+        app.notice = Some(
+            "已复制插件开发提示词，可粘贴给任意 AI Agent 并替换需求占位".to_string(),
+        );
+    }
     refresh_clicked
 }
 
@@ -1322,4 +1893,70 @@ pub(crate) fn detached_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
         });
         ui::status_overlay(app, ui, &t);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn plugin(keyword: &str, dll_name: &str) -> PluginInfo {
+        PluginInfo {
+            id: format!("test.{keyword}"),
+            name: format!("Test {keyword}"),
+            keyword: keyword.to_string(),
+            description: "desc".into(),
+            version: "1.0.0".into(),
+            dll_name: dll_name.to_string(),
+            path: PathBuf::from(dll_name),
+            enabled: true,
+            user_installed: true,
+        }
+    }
+
+    #[test]
+    fn extension_looks_restore_gpui_metadata() {
+        for (keyword, icon, accent) in [
+            ("hzero", "Database", 0xFBBF24),
+            ("json", "Braces", 0xF59E0B),
+            ("timer", "Timer", 0x7C9CFF),
+            ("mon", "Monitor", 0x22D3EE),
+            ("timestamp", "Clock", 0x60A5FA),
+            ("color", "Palette", 0xF472B6),
+        ] {
+            let (name, color) = extension_look(&plugin(keyword, "kite_ext_x.dll"));
+            assert_eq!(name.name(), icon, "icon for {keyword}");
+            assert_eq!(color, accent, "accent for {keyword}");
+        }
+        let (fallback, color) = extension_look(&plugin("custom", "mine.dll"));
+        assert_eq!(fallback.name(), "Plug");
+        assert_eq!(color, 0x7C9CFF);
+    }
+
+    #[test]
+    fn extension_sources_restore_gpui_authors() {
+        assert_eq!(extension_source_label(&plugin("hzero", "kite_ext_hzero_crypto.dll")), "xausky");
+        for keyword in ["json", "timer", "mon", "timestamp", "color"] {
+            assert_eq!(extension_source_label(&plugin(keyword, "x.dll")), "Kite");
+        }
+        assert_eq!(extension_source_label(&plugin("custom", "mine.dll")), "mine.dll");
+    }
+
+    #[test]
+    fn marketplace_autoload_matches_gpui_threshold() {
+        // Near the bottom (<= 180 px) with more pages, idle and no error.
+        assert!(market_should_autoload(100.0, 250.0, true, true, false, false, false));
+        assert!(market_should_autoload(250.0, 250.0, true, true, false, false, false));
+        assert!(market_should_autoload(70.0, 250.0, true, true, false, false, false));
+        // Too far from the bottom (181 px).
+        assert!(!market_should_autoload(69.0, 250.0, true, true, false, false, false));
+        // A list that does not scroll must not trigger auto-loading.
+        assert!(!market_should_autoload(0.0, 0.0, true, true, false, false, false));
+        // Busy / error / no-more-pages / not-loaded guards.
+        assert!(!market_should_autoload(100.0, 250.0, true, true, true, false, false));
+        assert!(!market_should_autoload(100.0, 250.0, true, true, false, true, false));
+        assert!(!market_should_autoload(100.0, 250.0, true, true, false, false, true));
+        assert!(!market_should_autoload(100.0, 250.0, true, false, false, false, false));
+        assert!(!market_should_autoload(100.0, 250.0, false, true, false, false, false));
+    }
 }

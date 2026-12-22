@@ -57,23 +57,6 @@ pub(crate) fn keycap(ui: &mut Ui<'_>, label: &str) {
     });
 }
 
-pub(crate) fn pill(ui: &mut Ui<'_>, label: &str, tint: Color) {
-    ui.container(
-        Style::row()
-            .items_center()
-            .px(7.0)
-            .py(2.0)
-            .rounded(6.0)
-            .bg(tint.alpha(0.16)),
-    )
-    .children(|ui| {
-        ui.text(label)
-            .text_size(10.0)
-            .font_semibold()
-            .text_color(tint);
-    });
-}
-
 pub(crate) fn soft_badge(ui: &mut Ui<'_>, icon: IconName, tint: Color, size: f32) {
     ui.container(
         Style::row()

@@ -39,6 +39,7 @@ Kite {} — 原生 Rust + CPUI 效率启动器
   KITE_PLUGIN_DIR      覆盖扩展发现目录（测试用）
   KITE_TEST_MODE       测试模式：不注册热键/托盘、跳过静默更新检查
   KITE_TEST_HOTKEY     测试模式下仍启用全局热键
+  KITE_TEST_SETTINGS_TAB  测试用：打开设置时直接切到 installed / market
 ",
         env!("CARGO_PKG_VERSION")
     )

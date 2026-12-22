@@ -5,13 +5,15 @@
 //! Usage: kite-preview <out.bmp> [--query <text>] [--settings]
 //!          [--settings-tab general|installed|market] [--tab all|apps|tools|settings|ext]
 //!          [--light] [--selected N] [--scale F] [--frames N] [--ext-keyword <kw>]
+//!          [--demo-market | --demo-market-empty]   (seed marketplace rows for docs/tests)
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 use cpui::{Context, Offscreen};
-use kite_launcher::launcher::{CategoryTab, LauncherApp, SettingsTab};
+use kite_launcher::launcher::{CategoryTab, LauncherApp, SettingsTab, VersionState};
+use kite_launcher::market::Repo;
 use kite_launcher::settings::ThemePref;
 use kite_launcher::theme;
 
@@ -27,6 +29,8 @@ fn main() -> ExitCode {
     let mut scale = 1.0f32;
     let mut frames = 3usize;
     let mut ext_keyword: Option<String> = None;
+    let mut demo_market = false;
+    let mut demo_market_empty = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -78,6 +82,8 @@ fn main() -> ExitCode {
                 i += 1;
                 ext_keyword = args.get(i).cloned();
             }
+            "--demo-market" => demo_market = true,
+            "--demo-market-empty" => demo_market_empty = true,
             other if out.is_none() => out = Some(other.to_string()),
             _ => {}
         }
@@ -107,6 +113,44 @@ fn main() -> ExitCode {
         app.settings_tab = tab;
         app.settings_open = true;
         app.set_preview_window(kite_launcher::launcher::settings_window());
+    }
+    if demo_market || demo_market_empty {
+        settings = true;
+        app.settings_open = true;
+        app.settings_tab = SettingsTab::Market;
+        app.set_preview_window(kite_launcher::launcher::settings_window());
+        app.market.loaded = true;
+        app.market.loading = false;
+        app.market.loading_more = false;
+        app.market.error = None;
+        app.market.sort = kite_launcher::market::MarketSort::Stars;
+        app.market.has_more = false;
+        app.market.total_count = 0;
+        app.market.repos.clear();
+        app.market.versions.clear();
+        if demo_market_empty {
+            app.market.query = "zzzzzzz".into();
+        } else {
+            let rows = [
+                ("kite-official/kite-ext-focus", "0.2.1", "Kite 的番茄钟扩展：专注 / 短休息 / 长休息，环形进度、复制进度与完成提示"),
+                ("kite-official/kite-ext-monitor", "0.2.1", "Kite 的系统监控扩展：CPU、内存、磁盘、网络速率与占用最高的进程"),
+                ("kite-official/kite-ext-codehelper", "0.2.1", "Kite 的编码小助手扩展：时间戳、哈希、Base64、URL、Unicode、进制转换"),
+                ("kite-official/kite-ext-json", "0.2.2", "Kite 的 JSON 编辑器扩展：格式化、压缩、排序、转义与路径过滤"),
+                ("kite-official/kite-ext-color", "0.2.2", "Kite 的色彩编码转换与查看器示例扩展，同时是创建新 Kite 扩展的模板仓库。"),
+            ];
+            for (full_name, version, description) in rows {
+                app.market.repos.push(Repo {
+                    full_name: full_name.to_string(),
+                    name: full_name.rsplit('/').next().unwrap_or(full_name).to_string(),
+                    description: Some(description.to_string()),
+                    stargazers_count: 0,
+                });
+                app.market
+                    .versions
+                    .insert(full_name.to_string(), VersionState::Ready(version.to_string()));
+            }
+            app.market.total_count = app.market.repos.len() as u64;
+        }
     }
     if let Some(keyword) = &ext_keyword {
         if kite_launcher::launcher::plugin_rest(&query, keyword).is_some() {
