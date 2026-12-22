@@ -9,7 +9,7 @@
 //! result rows and bottom-right toast pills. The only intentional additions are
 //! the category filter chips (Tab / Shift+Tab) required by the CPUI migration.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpui::{
     Bitmap, Color, CursorIcon, GradientShape, IconName, Key, Rect, Response, Shortcut, Sizing,
@@ -1364,7 +1364,17 @@ fn drag_preview(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
     });
 }
 
+/// How long the main-window `app.notice` toast stays on screen. Matches
+/// CPUI's built-in `ui.toast` default (4 s); old GPUI kept `notice` until the
+/// next action/hide, which left messages such as 「已卸载 …」 stuck forever.
+const NOTICE_TTL: Duration = Duration::from_secs(4);
+
 pub(crate) fn status_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::Theme) {
+    // Forget the timer whenever the notice was cleared, so a later identical
+    // message starts with a full TTL instead of inheriting an old timestamp.
+    if app.notice.is_none() {
+        app.notice_seen = None;
+    }
     if let Some(status) = app.launching.clone() {
         ui.request_repaint_after(Duration::from_millis(33));
         let phase = (ui.elapsed().as_millis() % 900) as f32 / 900.0;
@@ -1399,6 +1409,23 @@ pub(crate) fn status_overlay(app: &mut LauncherApp, ui: &mut Ui<'_>, t: &cpui::T
             ui.text(&status).text_size(11.5).text_color(t.foreground);
         });
         return;
+    }
+    if let Some(notice) = app.notice.clone() {
+        let now = Instant::now();
+        let started = match &app.notice_seen {
+            Some((text, at)) if text == &notice => *at,
+            _ => {
+                app.notice_seen = Some((notice.clone(), now));
+                now
+            }
+        };
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= NOTICE_TTL {
+            app.notice = None;
+            app.notice_seen = None;
+        } else {
+            ui.request_repaint_after(NOTICE_TTL - elapsed);
+        }
     }
     let (text, is_error) = if let Some(notice) = &app.notice {
         let is_error = notice.contains("失败")

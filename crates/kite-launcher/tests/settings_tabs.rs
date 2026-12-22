@@ -132,11 +132,17 @@ fn marketplace_tab_restores_gpui_header_copy_prompt_and_states() {
     pump(&mut ctx, &mut target, &mut app, 3);
     let general = snapshot(&target);
 
+    // Old `set_settings_tab` cleared the footer notice on every tab switch.
+    app.notice = Some("设置页旧提示".to_string());
     // Click the 扩展商店 tab (the header is the old 66 px header). A preloaded
     // market must not kick off a network search on tab switch.
     click(&mut ctx, &mut target, &mut app, 250.0, 37.0);
     pump(&mut ctx, &mut target, &mut app, 2);
     assert_eq!(app.settings_tab, SettingsTab::Market, "clicking 扩展商店 switches tab");
+    assert!(
+        app.notice.is_none(),
+        "switching settings tabs clears the previous footer notice"
+    );
     assert!(
         !app.market.loading && app.market.repos.len() == 5,
         "preloaded marketplace data is kept without starting a search"

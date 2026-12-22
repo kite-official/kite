@@ -352,7 +352,9 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             settings_footer(app, ui);
         });
 
-        ui::status_overlay(app, ui, &t);
+        // Old GPUI `render_toast` returned None while settings was open: the
+        // notice is shown by `settings_footer` only, never as a second
+        // bottom-right toast (which also kept stale 「已卸载 …」 messages alive).
         if ui.files_hovering() {
             ui::drop_overlay(ui, &t);
         }
@@ -363,6 +365,9 @@ pub(crate) fn settings_ui(app: &mut LauncherApp, ui: &mut Ui<'_>) {
 
     if let Some(tab) = switch_tab {
         app.settings_tab = tab;
+        // Old `set_settings_tab` cleared the footer notice on every tab switch.
+        app.notice = None;
+        app.notice_seen = None;
         app.settings_scroll_top = true;
         if tab == SettingsTab::Market && !app.market.loaded && !app.market.loading {
             want_refresh = true;

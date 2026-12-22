@@ -383,6 +383,10 @@ pub struct LauncherApp {
     pub ever_focused: bool,
     pub hidden: bool,
     pub notice: Option<String>,
+    /// Main-window toast timer: the notice text last shown and when it first
+    /// appeared. `status_overlay` clears `notice` after `NOTICE_TTL` (4 s);
+    /// a changed text starts a new timer, while settings keeps its own footer.
+    pub notice_seen: Option<(String, Instant)>,
     pub launching: Option<String>,
     pub restart_hint: bool,
     pub context_menu: Option<ContextMenuState>,
@@ -531,6 +535,7 @@ impl LauncherApp {
             ever_focused: false,
             hidden: !start_visible,
             notice,
+            notice_seen: None,
             launching: None,
             restart_hint: false,
             context_menu: None,
@@ -2387,6 +2392,10 @@ impl App for LauncherApp {
             self.settings_open = false;
             self.settings_seen_open = false;
             self.settings_pinned = false;
+            // Same as `close_settings`: a settings footer notice (e.g.
+            // 「已卸载 …」) must not survive as a stuck main-window toast.
+            self.notice = None;
+            self.notice_seen = None;
             self.refresh_installed_apps();
             return true;
         }

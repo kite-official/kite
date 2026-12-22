@@ -35,6 +35,7 @@
 | D26 | **v0.4.4：主页滚到底部/翻页时，静止鼠标不再重置键盘选中位置** | 见下方 D26（hover 同步改为按指针位置是否变化，而非 hovered 索引是否变化；`hover_pointer` 替代 `hover_sync`） | 指针移动仍会选中其下项目；`recompute()` 后首次 hover 仍可选中 |
 | D27 | **v0.4.5：启动后端从「每次 PowerShell Start-Process」改为直接 `ShellExecuteExW`** | 见下方 D27（`shell_execute` + `quote_windows_arg` + `shell_error_text`；`kite-core` 增加 `windows-sys`；无 `.lnk`/PE 解析） | 移除 `SEE_MASK_NOASYNC` 以免等待应用启动；DDE 型关联错误可能异步；UAC 仍待人工确认 |
 | D28 | **v0.4.6：扩展管理 / 扩展商店按旧 GPUI 设计复刻（用户反馈差距过大）** | 见下方 D28（780×684；旧搜索框/页头/行/开关/版本徽标/空态/加载更多/复制开发提示词；自动翻页；`KITE_TEST_SETTINGS_TAB` 与 `kite-preview --demo-market` 测试钩子） | ABI v1 无 author/icon/accent/多命令：已知官方扩展按旧值映射，未知扩展回退 DLL 名 + Plug 图标 |
+| D29 | **v0.4.6：主窗消息 toast 4 s 自动消失；设置窗 × 不再把卸载提示留成常驻 toast** | 见下方 D29（`notice_seen` + `NOTICE_TTL=4s` + `request_repaint_after`；设置窗不再画 `status_overlay` notice；`close_requested`/切 tab 清 notice） | `hotkey_error` / `extension_errors` 等错误状态仍常驻；设置 footer 提示保留旧版「到下一次操作/切 tab/关闭」语义 |
 
 ---
 
@@ -283,6 +284,22 @@
   - `cargo test --workspace` 全绿（core 25、launcher lib 30+1 ignored、settings_tabs 3、home 4 个离屏测试各 1、sdk 4、doctest 1+1 ignored）；release 0 warning；`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
 - **未做**：扩展图标/作者/多命令无法从 ABI v1 manifest 恢复（需扩 ABI，未改）；旧版扩展管理/商店使用 `settings_scroll` 的历史滚动位置在某些切换时的精确还原未逐帧比对（已恢复切页/搜索/排序回顶 + 商店自动翻页）。
 - **版本**：`0.4.5 → 0.4.6`（Cargo/README/官网/GUIDE），扩展仓库不变。
+
+## D29. v0.4.6：主窗口消息 toast 自动消失（用户反馈「有的消息会常驻在下面不会自动消失」）
+
+- **现象**：主界面右下角有时常驻「● 已卸载 Hosts 切换」等一次性通知，不自动消失（截图：主界面底部 toast 绿点 + 文案），直到再次操作或隐藏窗口。
+- **根因**：
+  1. CPUI 版 `app.notice` 只是状态字符串；`ui::status_overlay` 每帧只要 `notice.is_some()` 就画右下 toast，没有时间戳/超时；旧 GPUI `render_toast` 同样要等后续 reset/hide 才清空。
+  2. 设置窗右上 × 走 `close_requested` 分支，只清 `settings_open` **没有清 `notice`**（只有 `close_settings` 清）；在设置里卸载扩展后点 × 关闭，`notice` 留在主窗 → 常驻 toast。
+  3. 设置页也调用 `status_overlay`，`notice` 既进 footer 又画一遍右下 toast；旧版 `render_toast` 在 `settings_open` 时直接返回 None。
+- **修复**：
+  - `LauncherApp` 新增 `notice_seen: Option<(String, Instant)>`。`ui::status_overlay`（主窗与分离窗口调用）首次显示 notice 时记录时间；`NOTICE_TTL = Duration::from_secs(4)`（与 CPUI 内置 `ui.toast` 默认时长一致），到期前一帧 `ui.request_repaint_after(remaining)`，到期后清 `notice` 与 `notice_seen`。文本相同重复设置不重启计时；文本变化/notice 被清空后计时重置，同一文案再次出现会得到完整 4 s；`launching` 分支提前 return 前也会清理已清空 notice 的旧计时。
+  - 设置窗口不再调用 `ui::status_overlay`（恢复旧 `render_toast` 的 settings_open 行为）：notice 只在 footer 显示，不再出现第二个常驻 toast；footer 语义保持旧版（下一次操作/切 tab/关闭时消失）。
+  - 设置窗关闭（`close_requested`）现在与 `close_settings` 一样清 `notice`/`notice_seen`：卸载提示不会带回主窗。
+  - 设置页切 tab（`switch_tab`）恢复旧 `set_settings_tab` 的 `notice = None` 并清计时。
+  - `hotkey_error`、`extension_errors` 等错误状态仍按原逻辑常驻（它们是状态，不是一次性消息）；CPUI 内置 `ui.toast`（复制到剪贴板、插件 toast、打开链接失败）本身 4 s 自动消失，不受影响。
+- **测试**：新增 `tests/notice_toast.rs`（离屏主窗 780×514）：新 notice 显示并记录时间；重复帧不重置时间；把 `notice_seen` 回拨 >4 s → 下一帧清除 `notice` 与 `notice_seen`；同文案重新设置获得新计时；清空 notice 清计时。`tests/settings_tabs.rs` 增加「切 tab 清 footer notice」断言。`cargo test --workspace` 全绿，release 0 warning。
+- **版本**：仍为 0.4.6（未发布前与 D28 一起提交/发布）。
 
 ## 其它行为细节（保守沿用旧版）
 

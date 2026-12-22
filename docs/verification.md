@@ -206,6 +206,13 @@ PASSED
 - 未覆盖：ABI v1 缺少 author/icon/accent/多命令，已知官方扩展按旧值映射、未知扩展回退 DLL 名 + Plug 图标（需扩 ABI 才能完全还原任意扩展）；真实桌面点击/复制/开关/卸载/安装等交互由用户在主屏幕确认（自动验证仅覆盖离屏点击与状态渲染）。
 - 版本：`kite 0.4.6 · cpui 0.4.2 · plugin-abi 1`。
 
+### 2.17 v0.4.6：主窗消息 toast 自动消失（D29）
+
+- `LauncherApp.notice_seen` + `status_overlay` 的 4 s TTL（`NOTICE_TTL`，匹配 CPUI `ui.toast` 默认）→ 主窗/分离窗一次性 notice 到期自动清除，并以 `request_repaint_after` 驱动重绘；文本变化重置计时、相同文本重复设置不重置、同一文案再次出现重新计时。
+- 设置窗不再调用 `status_overlay`（notice 只在 footer）；设置窗 ×（`close_requested`）与切 tab 清 `notice`/`notice_seen`，卸载提示不再带回主窗变成常驻 toast；`hotkey_error`/`extension_errors` 仍常驻。
+- 新增 `tests/notice_toast.rs`（离屏 780×514）：新 notice 可见并记录时间 → 重复帧不重置 → 回拨 5 s 下一帧清除 notice 与计时 → 同文案重新设置重新计时 → 清空重置；`tests/settings_tabs.rs` 增加切 tab 清 notice 断言。`cargo test --workspace` 全绿。
+- 其余离屏测试与截图见 2.16；本项未改变布局。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；**管理员启动的 UAC 同意/取消**（普通启动、`.lnk`、StartApps、URI、`.msc`、Spawn、打开文件位置已在 v0.4.5 实测）；真实拖放 `.zip/.dll` 的安装体验；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。
