@@ -37,6 +37,7 @@
 | D28 | **v0.4.6：扩展管理 / 扩展商店按旧 GPUI 设计复刻（用户反馈差距过大）** | 见下方 D28（780×684；旧搜索框/页头/行/开关/版本徽标/空态/加载更多/复制开发提示词；自动翻页；`KITE_TEST_SETTINGS_TAB` 与 `kite-preview --demo-market` 测试钩子） | 当时 ABI v1 无 author/icon/accent，先按已知扩展映射；**D30 已改为 SDK 0.3 `PluginMetadata`**（旧 DLL 仍回退 DLL 名 + Plug 图标）；多命令仍无 |
 | D29 | **v0.4.6：主窗消息 toast 4 s 自动消失；设置窗 × 不再把卸载提示留成常驻 toast** | 见下方 D29（`notice_seen` + `NOTICE_TTL=4s` + `request_repaint_after`；设置窗不再画 `status_overlay` notice；`close_requested`/切 tab 清 notice） | `hotkey_error` / `extension_errors` 等错误状态仍常驻；设置 footer 提示保留旧版「到下一次操作/切 tab/关闭」语义 |
 | D30 | **v0.4.6：SDK 0.3 扩展元数据（作者 / 图标 / 强调色 / 项目主页），删除宿主硬编码映射** | 见下方 D30（`Plugin::AUTHOR/ICON/ACCENT/HOMEPAGE` + 可选 `kite_plugin_metadata`/`PluginMetadata`，ABI 仍 v1；host `PluginInfo` 新字段 + 设置页项目主页外链；7 个扩展仓库补元数据并重编） | 旧 SDK 0.2 插件仍加载，回退 DLL 名 + Plug + 默认色（无主页链接）；多命令仍不支持；`kite-sdk` 0.3.0 独立于宿主 0.4.6 |
+| D31 | **v0.4.6：扩展管理去掉「用户安装」字样；所有扩展一律显示「卸载」** | 见下方 D31（`vX · 作者` 元信息；移除 `user_installed` 对卸载按钮/文案的 UI 门控，字段仅保留给安装/更新 bookkeeping） | `user_installed` 字段仍在（区分 %APPDATA% 安装目录与 exe 旁目录，供 source/update 记账）；无预置扩展，UI 不再区分 |
 
 ---
 
@@ -273,7 +274,7 @@
   - **窗口**：`SETTINGS_H` 640 → **684**（旧 `WIN_H_EXT`，设置窗口 780×684）；通用 / 关于页也随之恢复旧高度。
   - **共享搜索框** `old_search_box`：34 px 高、px 10 / gap 8、圆角 8、白 0x08 填充 + 0x10 描边、14 px `IconName::Search`（dim）、CPUI `TextInput` 的 `clearable()` 清空 ×；恢复旧 placeholder「搜索已安装的扩展（名称、关键字、作者）」「搜索扩展（名称、描述、作者）」。
   - **扩展管理**：搜索框 → 页头行（左「扩展管理」11 semibold dim +「将扩展的 .zip 安装包或 .dll 文件拖入窗口即可安装」10.5 dim；右「已安装 N 个扩展」或「匹配 M / N 个扩展」）→ 旧式行：34 px 着色图标块 + 13.5 semibold 名称与 10.5 dim 元信息（同行），**keyword keycap 紧随元信息之后放在同一行**（用户标注图要求，见下）→ 11.5 muted 描述；右侧 38×22 旧开关（accent 色，点击切换）、旧「重启生效」/「更新到 vX」tinted 小按钮（来自 `source_repo_for_file` + `latest_version_for_repo` + `file_pending_replace`；更新中… 文案）、`user_installed` 时 24 px 描边垃圾桶「卸载」（悬停 danger）；禁用行 opacity 0.6。**移除**「重新扫描」按钮与底部 ABI 说明；错误改为旧琥珀色卡片；空态「未发现扩展。到「扩展商店」安装，或将扩展的 .zip / .dll 文件拖入窗口安装。」；无匹配卡片「没有找到与“X”匹配的已安装扩展」。
-    - **行高收紧（用户标注图，v0.4.6 内）**：用户标注「按照图片放置关键字，将每一项高度减少一些」：keyword keycap 从旧 GPUI 的第三行移到标题/元信息行末尾（`名称 vX · 作者 · 用户安装 [keyword]`），行内列 gap 4 → 3、行上下 padding 10 → 9；行高从约 74 px 降到约 57 px，6 个已安装扩展在 780×684 内**一屏全部显示**（此前第 6 行被裁切需要滚动）。这是对旧 GPUI 布局的唯一有意偏差（按用户要求）；其余布局仍按旧版。
+    - **行高收紧（用户标注图，v0.4.6 内）**：用户标注「按照图片放置关键字，将每一项高度减少一些」：keyword keycap 从旧 GPUI 的第三行移到标题/元信息行末尾（`名称 vX · 作者 [keyword]`；当时为 `vX · 作者 · 用户安装`，D31 已去掉「用户安装」），行内列 gap 4 → 3、行上下 padding 10 → 9；行高从约 74 px 降到约 57 px，6 个已安装扩展在 780×684 内**一屏全部显示**（此前第 6 行被裁切需要滚动）。这是对旧 GPUI 布局的唯一有意偏差（按用户要求）；其余布局仍按旧版。
   - **ABI 字段缺失的映射（历史，已被 D30 取代）**：CPUI `PluginManifest` 只有 id/name/keyword/description/version，没有旧 GPUI descriptor 的 author/icon/accent/多命令。D28 当时按已知 keyword 映射旧 manifest 值（hzero → Database / 0xFBBF24 / xausky；json → Braces / 0xF59E0B；timer → Timer / 0x7C9CFF；mon → Monitor / 0x22D3EE；timestamp → Clock / 0x60A5FA；color → Palette / 0xF472B6；作者 Kite），未知扩展回退 `IconName::Plug` / 0x7C9CFF 与 DLL 名。**v0.4.6 内随后由 D30 改为 SDK 0.3 的 `PluginMetadata`（AUTHOR/ICON/ACCENT/HOMEPAGE），所有硬编码 keyword→图标/作者映射已删除**；旧 `kite-sdk 0.2` DLL 仍走空元数据回退。旧的多命令 keyword chips 仍无法还原（ABI v1 每扩展一个 keyword），只显示该 keyword。
   - **扩展商店**：页头行（左「扩展商店 · GitHub topic: kite-ext」+「共 N 个仓库」或「已加载 N / 共 M 个仓库」；右「复制开发提示词」accent chip + `Star 最多` / `最近更新` chips + `刷新`（加载时「搜索中…」））→ 搜索框 → 行：34 px accent 0x22 globe 图标块、13 semibold `full_name` + 旧版本徽标 `v{latest}` + 金色 `★ N`、11.5 muted 描述（无简介时「（该仓库没有填写简介）」）；右侧状态文字「已安装 / 可更新 vX / 待重启生效」+ 旧按钮（安装 / 更新为 accent 0x26+0x55，重新安装为灰 0x08+0x14，任一安装中整体 opacity 0.5，安装中… / 更新中…）；空态旧卡片（「正在从 GitHub 搜索 kite-ext 主题的扩展仓库…」/ 错误琥珀卡 /「没有找到与“X”匹配的扩展仓库」+ 复制开发指引提示词 callout）；底部加载区「正在加载更多…」/ 错误 +「重试」/「加载更多」/「已加载全部结果」；**移除**底部 ABI 说明；恢复「复制开发提示词」两处入口（复制 `GUIDE_PROMPT`，footer notice 用旧文案「已复制插件开发提示词，可粘贴给任意 AI Agent 并替换需求占位」）。
   - **滚动**：实现旧版商店无限滚动——距底 ≤ 180 px 自动 `load_more_market()`（抽成纯函数 `market_should_autoload(offset, max_offset, loaded, has_more, loading, loading_more, has_error)`，带单测；`max_offset == 0` 不触发）；「加载更多」保留兜底。另把此前只置位未消费的 `settings_scroll_top` 接到 CPUI `set_scroll_offset(&scroll_resp, 0.0)`：切 tab / 改搜索 / 改排序后回到顶部。
@@ -318,6 +319,13 @@
   - 各扩展 README / workflow 的 SDK 版本与「六个符号」说明同步为 0.3 / 6 必选 + 可选 metadata；扩展的 `Cargo.lock` 随构建更新 `kite-sdk 0.3.0`。
 - **验证**：7 个扩展 `cargo build --release`（CARGO_TARGET_DIR 共享 → `D:\.cache\cargo\release\kite_ext_*.dll`）全部成功并含 `kite_plugin_metadata` 符号；旧 DLL 备份到 `extensions-backup-v0.2.x-20261222`，新 DLL 安装到 `%APPDATA%\Kite\extensions`。`kite-preview --settings --settings-tab installed` 离屏重绘（7 行全部一屏显示）：Hosts 切换 v0.1.2 · Kite [hosts] ↗、HZERO v0.2.1 · xausky [hzero]、JSON 编辑器 v0.2.3 · Kite [json] ↗、番茄钟 v0.2.2 · Kite [timer] ↗、系统监控 v0.2.2 · Kite [mon] ↗、编码小助手 v0.2.2 · Kite [timestamp] ↗、色彩转换 v0.2.3 · Kite [color] ↗；图标/强调色来自各 DLL 的 metadata（HZERO 为 Database/琥珀/xausky），不再依赖宿主 keyword 映射。SDK 单测 6、launcher 单测含新的 metadata 映射/回退/主页过滤用例，`cargo test --workspace` 全绿。
 - **未做/限制**：多命令 `commands` 仍不在 ABI v1；`kite-sdk 0.2` 旧插件不会显示自定义图标/作者/主页（需用 0.3 重编）；`kite-preview --demo-market` 的商店演示数据不变（商店行仍用 GitHub 数据，非 SDK metadata）。截图（installed/general/market）与根 README/官网 GUIDE 同步更新；发版（push/tag）待用户确认。
+
+## D31. v0.4.6：去掉扩展管理的「用户安装」字样（用户反馈）
+
+- **用户要求**：「用户安装字样去掉，因为没有预置插件，肯定全部是用户安装」。
+- **改动**（`ui_settings.rs`）：扩展管理行元信息从 `v{version} · 作者 · 用户安装` 改为 `v{version} · 作者`（不再按 `plugin.user_installed` 分支）；同时去掉「卸载」按钮的 `if plugin.user_installed` 门控——Kite 不预置任何扩展，所有发现的扩展一律显示开关与「卸载」。`PluginInfo.user_installed` 字段保留，仅用于安装/更新来源的 bookkeeping（`launcher.rs` 的已安装版本匹配与 `ensure_market_versions` 跳过非用户安装目录等内部逻辑），不再影响 UI 文案/按钮。
+- **验证**：`kite-preview --settings --settings-tab installed` 重绘：7 行显示 `Hosts 切换 v0.1.2 · Kite [hosts] ↗`、`HZERO 数据库加解密 v0.2.1 · xausky [hzero]`…，均无「用户安装」，均带开关与「卸载」；`cargo test --workspace` 全绿；截图 `settings-installed.png` 更新。SDK README `author` 字段说明 / D28 行高说明同步。
+- **版本**：仍 0.4.6（未发布前与 D28–D30 一起）。
 
 ## 其它行为细节（保守沿用旧版）
 

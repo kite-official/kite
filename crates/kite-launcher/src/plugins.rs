@@ -159,7 +159,10 @@ pub struct PluginInfo {
     /// index and cannot be activated.
     pub enabled: bool,
     /// True when the DLL lives in `%APPDATA%\Kite\extensions` (installed from
-    /// the marketplace) rather than next to the launcher.
+    /// the marketplace) rather than next to the launcher. Internal bookkeeping
+    /// for install/update sources only: Kite has no bundled extensions, so the
+    /// settings UI treats every discovered extension as user-installed (shows
+    /// 卸载 for all, no 「用户安装」 label).
     pub user_installed: bool,
 }
 

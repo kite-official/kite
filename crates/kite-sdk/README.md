@@ -175,7 +175,7 @@ cargo build --release --manifest-path examples/hello-plugin/Cargo.toml
 | --- | --- | --- | --- |
 | `abi_version` | `u32` | 自动填 `ABI_VERSION` | 必须为 `1`，否则宿主忽略整份元数据 |
 | `accent` | `u32` | `Plugin::ACCENT` | 设置页图标块与开关的强调色 `0xRRGGBB`；`0` = 宿主 accent |
-| `author` | `FfiStr` | `Plugin::AUTHOR` | 作者/发布者，显示在 `vX · 作者 · 用户安装`；空 = 回退 DLL 名 |
+| `author` | `FfiStr` | `Plugin::AUTHOR` | 作者/发布者，显示在 `vX · 作者`；空 = 回退 DLL 名 |
 | `icon` | `FfiStr` | `Plugin::ICON` | CPUI `IconName` 变体名（如 `"Timer"`、`"Braces"`、`"Palette"`、`"Database"`、`"FileConfig"`；大小写不敏感；也接受旧 `icons/timer.svg` 资源名）；空/未知 = 通用插头图标 |
 | `homepage` | `FfiStr` | `Plugin::HOMEPAGE` | 项目主页 URL；仅 `http://` / `https://` 会在扩展管理行显示外链图标（tooltip 显示 URL，点击用默认浏览器打开） |
 

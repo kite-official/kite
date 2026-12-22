@@ -222,6 +222,12 @@ PASSED
 - 新增 `tests/notice_toast.rs`（离屏 780×514）：新 notice 可见并记录时间 → 重复帧不重置 → 回拨 5 s 下一帧清除 notice 与计时 → 同文案重新设置重新计时 → 清空重置；`tests/settings_tabs.rs` 增加切 tab 清 notice 断言。`cargo test --workspace` 全绿。
 - 其余离屏测试与截图见 2.16；本项未改变布局。
 
+### 2.19 v0.4.6：扩展管理去掉「用户安装」字样（D31）
+
+- 扩展管理元信息改为 `v{version} · 作者`（删除「· 用户安装」后缀）；「卸载」按钮不再按 `user_installed` 门控，7 个扩展全部显示开关与卸载；`user_installed` 仅保留用于安装/更新 bookkeeping。
+- 离屏 `kite-preview --settings --settings-tab installed` 复测 7 行（Hosts v0.1.2 · Kite、HZERO v0.2.1 · xausky、JSON v0.2.3 · Kite…）均无「用户安装」；`settings-installed.png` 更新；`cargo test --workspace` 全绿。
+- 本项未改变行高/布局；版本仍 0.4.6。
+
 ### 2.7 待用户真机确认（未在真实桌面自动化）
 
 真实 `Alt+Space` 热键注册 / 录制 / 冲突回退；真实系统剪贴板写入；**管理员启动的 UAC 同意/取消**（普通启动、`.lnk`、StartApps、URI、`.msc`、Spawn、打开文件位置已在 v0.4.5 实测）；真实拖放 `.zip/.dll` 的安装体验；多窗口任务栏入口 / 置顶 / 最小化 / 焦点切换；中文 IME 候选框位置；Inno Setup 安装 / 自更新替换正在运行的 exe。

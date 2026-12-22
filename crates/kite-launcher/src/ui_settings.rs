@@ -883,8 +883,8 @@ fn extension_accent(plugin: &PluginInfo) -> u32 {
     }
 }
 
-/// Author line for the old `vX · author · 用户安装` meta text. Plugins built
-/// with kite-sdk 0.2/0.3 may leave `AUTHOR` empty: fall back to the DLL name.
+/// Author shown in the old `vX · author` meta text. Plugins built with
+/// kite-sdk 0.2/0.3 may leave `AUTHOR` empty: fall back to the DLL name.
 fn extension_author(plugin: &PluginInfo) -> &str {
     let author = plugin.author.trim();
     if author.is_empty() {
@@ -1066,11 +1066,10 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
             .is_some_and(|repo| app.market.busy_repo.as_deref() == Some(repo));
         let source_label = extension_author(plugin);
         let homepage = extension_homepage(plugin);
-        let meta_text = if plugin.user_installed {
-            format!("v{} · {source_label} · 用户安装", plugin.version)
-        } else {
-            format!("v{} · {source_label}", plugin.version)
-        };
+        // Kite ships no bundled extensions, so every discovered extension is
+        // user-installed; the old 「· 用户安装」 suffix was redundant (user
+        // request, v0.4.6) and is no longer shown.
+        let meta_text = format!("v{} · {source_label}", plugin.version);
         let description = if plugin.description.is_empty() {
             "（无描述）".to_string()
         } else {
@@ -1169,32 +1168,32 @@ fn extensions_tab(app: &mut LauncherApp, ui: &mut Ui<'_>) {
                     }
                 }
 
-                if plugin.user_installed {
-                    let (_, resp) = ui
-                        .container(
-                            Style::row()
-                                .h(24.0)
-                                .px(8.0)
-                                .gap(5.0)
-                                .items_center()
-                                .rounded(5.0)
-                                .border(1.0, theme::overlay(&t, 0x14))
-                        )
-                        .hover(move |s| s.bg(theme::tint(theme::DANGER, 0x22)))
-                        .children_with_response(|ui| {
-                            ui.icon(IconName::Trash)
-                                .size(12.0)
-                                .text_color(t.muted_foreground);
-                            ui.text("卸载")
-                                .text_size(11.0)
-                                .text_color(t.muted_foreground);
-                        });
-                    if resp.hovered() {
-                        ui.set_cursor(CursorIcon::Pointer);
-                    }
-                    if resp.clicked() {
-                        uninstall = Some(plugin.id.clone());
-                    }
+                // Every extension is user-installed (no bundled presets), so
+                // 卸载 is always available — no `user_installed` gating.
+                let (_, resp) = ui
+                    .container(
+                        Style::row()
+                            .h(24.0)
+                            .px(8.0)
+                            .gap(5.0)
+                            .items_center()
+                            .rounded(5.0)
+                            .border(1.0, theme::overlay(&t, 0x14)),
+                    )
+                    .hover(move |s| s.bg(theme::tint(theme::DANGER, 0x22)))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Trash)
+                            .size(12.0)
+                            .text_color(t.muted_foreground);
+                        ui.text("卸载")
+                            .text_size(11.0)
+                            .text_color(t.muted_foreground);
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    uninstall = Some(plugin.id.clone());
                 }
             });
         });
